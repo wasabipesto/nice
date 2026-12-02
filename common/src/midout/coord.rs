@@ -39,7 +39,9 @@
 //! end on multiples of `b^k1`, some `v` of the first and last values of `h`
 //! have no `n` in the range; they are *padding*, and [`Coord::n_of_v`]
 //! returns `None` for them. Bases 65 (`(4, 8, 5)` by default) and 68–70
-//! (`K9`) have padded coordinates; no client searches them. The tests use
+//! (`K9`) have padded coordinates. Clients search base 65
+//! ([`CLIENT_BASES`]); 68–70 have a coordinate so that the wide device path
+//! can be measured there, and no field of them is planned. The tests use
 //! small bases, where every `n` can be visited, to check the formula in
 //! that general form, and base 65 as a large base that pads.
 //!
@@ -100,8 +102,8 @@ pub struct Coord {
 
 /// The digit positions `(k0, k1, q0)` of base `b`'s default coordinate:
 /// `(4, 8, 5)` at bases 64 and 65 (a field fixes digits 5–7), `K9` at
-/// bases 68–70, none at any other base. [`Coord::is_known`] also accepts
-/// `K9` at 64 and 65.
+/// bases 68–70 (the wide device path's measurements), none at any other
+/// base. [`Coord::is_known`] also accepts `K9` at 64 and 65.
 #[must_use]
 pub fn coord_digits(b: u32) -> Option<(u32, u32, u32)> {
     match b {
@@ -113,7 +115,7 @@ pub fn coord_digits(b: u32) -> Option<(u32, u32, u32)> {
 
 /// The bases a client build searches middle-out: those with a device path.
 /// A field of any other base stops each client that draws it.
-pub const CLIENT_BASES: [u32; 1] = [64];
+pub const CLIENT_BASES: [u32; 2] = [64, 65];
 
 /// `K9`, the coordinate `(4, 9, 6)` (a field fixes digits 6–8): the
 /// default at bases 68–70 and also known at bases 64 and 65.
@@ -188,7 +190,8 @@ impl Coord {
     }
 
     /// Whether a client build searches fields of this coordinate: a known
-    /// coordinate ([`Coord::is_known`]) of one of [`CLIENT_BASES`].
+    /// coordinate ([`Coord::is_known`]) of one of [`CLIENT_BASES`]. Bases
+    /// 68–70 have a default coordinate but no client searches them.
     #[must_use]
     pub fn is_searched_by_clients(&self) -> bool {
         self.is_known() && CLIENT_BASES.contains(&self.b)
@@ -379,19 +382,18 @@ pub fn ndigits(mut x: u128, b: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// Only the known coordinates of base 64 are searched by a client: not
-    /// 65 (known, no device path in this build), not 68–70 (known, no client
-    /// path), not a small base.
+    /// Only the known coordinates of bases 64 and 65 are searched by a
+    /// client: not 68–70 (known, no client path), not a small base.
     #[test]
     fn client_bases() {
-        assert!(Coord::for_base(64).unwrap().is_searched_by_clients());
-        assert!(
-            Coord::with_digits(64, 4, 9, 6)
-                .unwrap()
-                .is_searched_by_clients()
-        );
-        let c65 = Coord::for_base(65).unwrap();
-        assert!(c65.is_known() && !c65.is_searched_by_clients());
+        for b in [64, 65] {
+            assert!(Coord::for_base(b).unwrap().is_searched_by_clients());
+            assert!(
+                Coord::with_digits(b, 4, 9, 6)
+                    .unwrap()
+                    .is_searched_by_clients()
+            );
+        }
         for b in 68..=70 {
             let c = Coord::for_base(b).unwrap();
             assert!(c.is_known() && !c.is_searched_by_clients(), "b{b}");

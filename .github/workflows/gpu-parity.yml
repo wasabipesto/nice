@@ -117,6 +117,8 @@ jobs:
                       --require Wtops5Kernel@65:w=32:emul=false --require Wtops5Kernel@65:w=64:emul=false \
                       --require Wtops5Kernel@65:emul=true \
                       --require Wtops1Kernel@65:w=32 --require Wtops1Kernel@65:w=64 \
+                      --require WancKernel@65:w=32:emul=false --require WancKernel@65:w=64:emul=false \
+                      --require WancKernel@65:emul=true \
                       --require-present Wtops2Kernel \
                       --require WscatterKernel@65 --require WexpandKernel@65:emul=false \
                       --require WexpandKernel@65:emul=true \

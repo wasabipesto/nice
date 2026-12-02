@@ -44,12 +44,12 @@
 //! - **(b) device, CI-sized** (`#[ignore]`, named `cubecl_midout_*`): one
 //!   base-64 slice's first batch against the CPU reference (with and without
 //!   shared parents), the check's rebuild of one class, every fault loud on
-//!   one slice, and a base-40 slice on the wide path. 4 classes per batch
-//!   (lavapipe's bindings are at most 128 MiB). CI's lavapipe job runs them
-//!   with both compilers: `cargo test --release --features cubecl -p
-//!   nice_common -- --ignored` (WGSL) and `--features cubecl-spirv ... --
-//!   --ignored cubecl_` (SPIR-V). On a CUDA card: `--features cubecl-cuda`
-//!   and `MIDOUT_CUDA=1`.
+//!   one slice, and a base-40 slice and its faults on the wide path. 4
+//!   classes per batch (lavapipe's bindings are at most 128 MiB). CI's
+//!   lavapipe job runs them with both compilers: `cargo test --release
+//!   --features cubecl -p nice_common -- --ignored` (WGSL) and `--features
+//!   cubecl-spirv ... -- --ignored cubecl_` (SPIR-V). On a CUDA card:
+//!   `--features cubecl-cuda` and `MIDOUT_CUDA=1`.
 //! - **(c) card-only or long** (feature `midout-box-tests`, in no default or
 //!   umbrella set, so CI never builds them): whole slices and fields, both
 //!   coordinates against each other, the CUDA audits (key and group
@@ -70,7 +70,7 @@ Rollout, in this order:
    that writes `bases`; if it does, nothing has changed: apply it again.
 2. The API with /claim/midout and /submit/midout (204 until a base exists).
 3. The jobs binary with the middle-out pass, before any insertion.
-4. scripts/insert_midout_fields.rs for each base (64). It refuses
+4. scripts/insert_midout_fields.rs for each base (64, then 65). It refuses
    a base no client build searches unless given --any-coordinate.
 5. First claims from one machine; then the client release.
 

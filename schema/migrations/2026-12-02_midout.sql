@@ -16,7 +16,7 @@
 --    that writes `bases`; if it does, nothing has changed: apply it again.
 -- 2. The API with /claim/midout and /submit/midout (204 until a base exists).
 -- 3. The jobs binary with the middle-out pass, before any insertion.
--- 4. scripts/insert_midout_fields.rs for each base (64). It refuses
+-- 4. scripts/insert_midout_fields.rs for each base (64, then 65). It refuses
 --    a base no client build searches unless given --any-coordinate.
 -- 5. First claims from one machine; then the client release.
 --

@@ -387,19 +387,29 @@ fn claims_are_checked_before_work() {
         field_of(&claim(64, c64.v_end(), q, q, "midout:4,9,6")).is_err(),
         "past the end"
     );
-    // base 65 has no device path in this build
-    let c65 = Coord::for_base(65).unwrap();
+    let c65 = Coord::with_digits(65, 4, 9, 6).unwrap();
     let q65 = c65.quantum();
     let s65 = c65.start() + 13_731 * q65;
     let n65 = c65.n_count(s65, q65).unwrap();
+    assert!(field_of(&claim(65, s65, q65, n65, "midout:4,9,6")).is_ok());
+    assert!(field_of(&claim(65, s65, q65, n65 + 1, "midout:4,9,6")).is_err());
+    // base 65 under (4, 8, 5): its own quantum and padded count
+    let c65b = Coord::with_digits(65, 4, 8, 5).unwrap();
+    let q65b = c65b.quantum();
+    let s65b = c65b.start() + 13_731 * q65b;
+    let n65b = c65b.n_count(s65b, q65b).unwrap();
+    assert!(field_of(&claim(65, s65b, q65b, n65b, "midout:4,8,5")).is_ok());
+    assert!(field_of(&claim(65, s65b, q65b, n65b + 1, "midout:4,8,5")).is_err());
     assert!(
-        field_of(&claim(65, s65, q65, n65, "midout:4,8,5")).is_err(),
-        "base 65 has no device path"
+        field_of(&claim(65, s65b, q65b, n65b, "midout:4,9,6")).is_err(),
+        "a (4, 8, 5) field read as (4, 9, 6)"
     );
     assert!(
         field_of(&claim(68, 0, 1, 1, "midout:4,8,5")).is_err(),
         "(4, 8, 5) is not known at base 68"
     );
+    // base 65 is padded: a field holds fewer n than its v_size
+    assert!(n65 <= q65);
     assert!(
         field_of(&claim(62, 0, 1, 1, "midout:4,9,6")).is_err(),
         "no coordinate"
