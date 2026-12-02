@@ -1,4 +1,10 @@
 -- DROP TABLES IN REVERSE ORDER
+DROP TABLE IF EXISTS midout_job_state;
+DROP TABLE IF EXISTS midout_submissions;
+DROP TABLE IF EXISTS midout_claims;
+DROP TABLE IF EXISTS midout_fields;
+DROP TABLE IF EXISTS midout_chunks;
+DROP TABLE IF EXISTS midout_bases;
 DROP TABLE IF EXISTS cache_notable_numbers;
 DROP TABLE IF EXISTS cache_search_daily_totals;
 DROP TABLE IF EXISTS cache_search_rate_daily;
@@ -187,3 +193,80 @@ GRANT SELECT ON cache_notable_numbers TO web_anon;
 
 CREATE INDEX IF NOT EXISTS idx_cache_rate_daily_mode_date ON cache_search_rate_daily(search_mode, date);
 CREATE INDEX IF NOT EXISTS idx_cache_leaderboard_mode ON cache_search_leaderboard(search_mode, total_range DESC);
+
+-- MIDOUT: fields that are ranges of a per-base coordinate v, not of n
+-- (migrations/2026-12-02_midout.sql). midout_bases holds each base's
+-- coordinate; the composite foreign key from midout_fields refuses a
+-- coordinate change while the base has any field. midout_fields.check_level:
+-- 0 unsearched, 1 searched once, 2 a second, agreeing search. midout_claims
+-- ids start at 10^15, far above any claims.id.
+CREATE TABLE IF NOT EXISTS midout_bases (
+    base_id INTEGER PRIMARY KEY REFERENCES bases(id),
+    coordinate VARCHAR NOT NULL,
+    UNIQUE (base_id, coordinate)
+);
+CREATE TABLE IF NOT EXISTS midout_chunks (
+    id SERIAL PRIMARY KEY,
+    base_id INTEGER NOT NULL REFERENCES midout_bases(base_id),
+    range_start DECIMAL NOT NULL,
+    range_end DECIMAL NOT NULL,
+    range_size DECIMAL NOT NULL,
+    checked_niceonly DECIMAL NOT NULL DEFAULT 0,
+    checked_twice DECIMAL NOT NULL DEFAULT 0,
+    minimum_cl INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS midout_fields (
+    id BIGSERIAL PRIMARY KEY,
+    base_id INTEGER NOT NULL,
+    coordinate VARCHAR NOT NULL,
+    chunk_id INTEGER NOT NULL REFERENCES midout_chunks(id),
+    v_start DECIMAL NOT NULL,
+    v_size DECIMAL NOT NULL,
+    n_count DECIMAL NOT NULL,
+    check_level INTEGER NOT NULL DEFAULT 0,
+    last_claim_time TIMESTAMPTZ,
+    canon_submission_id BIGINT,
+    FOREIGN KEY (base_id, coordinate) REFERENCES midout_bases(base_id, coordinate),
+    UNIQUE (base_id, v_start),
+    CHECK (v_size > 0 AND n_count > 0 AND n_count <= v_size)
+);
+CREATE SEQUENCE IF NOT EXISTS midout_claims_id_seq START 1000000000000000;
+CREATE TABLE IF NOT EXISTS midout_claims (
+    id BIGINT PRIMARY KEY DEFAULT nextval('midout_claims_id_seq'),
+    field_id BIGINT NOT NULL REFERENCES midout_fields(id),
+    claim_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    user_ip VARCHAR NOT NULL
+);
+ALTER SEQUENCE midout_claims_id_seq OWNED BY midout_claims.id;
+CREATE TABLE IF NOT EXISTS midout_submissions (
+    id BIGSERIAL PRIMARY KEY,
+    claim_id BIGINT NOT NULL UNIQUE REFERENCES midout_claims(id),
+    field_id BIGINT NOT NULL REFERENCES midout_fields(id),
+    submit_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    elapsed_secs REAL NOT NULL,
+    username VARCHAR NOT NULL,
+    user_ip VARCHAR NOT NULL,
+    client_version VARCHAR NOT NULL,
+    disqualified BOOLEAN NOT NULL DEFAULT 'false',
+    numbers JSONB NOT NULL DEFAULT '[]',
+    shape VARCHAR NOT NULL,
+    survivors BIGINT NOT NULL,
+    checked BIGINT NOT NULL,
+    slices BIGINT NOT NULL,
+    matches_canon BOOLEAN,
+    telemetry JSONB
+);
+CREATE TABLE IF NOT EXISTS midout_job_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_submission_id BIGINT NOT NULL,
+    last_reported_submission_id BIGINT NOT NULL DEFAULT 0
+);
+INSERT INTO midout_job_state VALUES (1, 0, 0) ON CONFLICT (id) DO NOTHING;
+
+CREATE INDEX IF NOT EXISTS idx_midout_fields_cl0 ON midout_fields(base_id, id) WHERE check_level = 0;
+CREATE INDEX IF NOT EXISTS idx_midout_fields_chunk ON midout_fields(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_midout_submissions_field ON midout_submissions(field_id);
+CREATE INDEX IF NOT EXISTS idx_midout_submissions_numbers ON midout_submissions(id) WHERE numbers <> '[]';
+CREATE INDEX IF NOT EXISTS idx_midout_submissions_disagree ON midout_submissions(field_id) WHERE matches_canon = false;
+
+GRANT SELECT ON midout_bases, midout_chunks, midout_fields, midout_claims, midout_submissions TO web_anon;

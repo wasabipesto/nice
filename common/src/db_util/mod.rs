@@ -24,7 +24,12 @@ pub mod claims;
 pub mod conversions;
 pub mod fields;
 pub mod job_state;
+pub mod midout;
 pub mod submissions;
+
+/// The connection every function here takes (what
+/// [`get_database_connection`] returns).
+pub use diesel::pg::PgConnection;
 
 /// A Diesel Postgres connection pool type.
 pub type PgPool = Pool<ConnectionManager<PgConnection>>;
