@@ -8,6 +8,9 @@
 //! - [`cpu`]: the join's exact CPU reference (any base 3–128, generic masks),
 //!   the oracle for a device path and for audits.
 //! - `gpu` (feature `cubecl`): the device path at base 64.
+//! - [`wire`]: the mode's endpoints (`GET /claim/midout`, `POST
+//!   /submit/midout`) with their types and statuses, and the guard every
+//!   other mode applies to a claim.
 //!
 //! The example of `nice_common` that goes with it: `midout_bench` (whole
 //! base-64 fields on one device, in fs per admissible n), with the feature
@@ -21,8 +24,8 @@
 //!
 //! - **(a) ordinary** (not ignored, CPU only, seconds): the coordinate
 //!   (bijection, padding, the digits a field fixes), the CPU reference
-//!   against brute force on small bases, the top certificate, a sampled
-//!   coordinate partition. They run in every `cargo test` (the device
+//!   against brute force on small bases, the top certificate, the wire, a
+//!   sampled coordinate partition. They run in every `cargo test` (the device
 //!   module's ones with `--features cubecl`).
 //! - **(b) device, CI-sized** (`#[ignore]`, named `cubecl_midout_*`): one
 //!   base-64 slice's first batch against the CPU reference (its device tops
@@ -48,6 +51,7 @@ pub mod cpu;
 #[cfg(feature = "cubecl")]
 pub mod gpu;
 pub mod mask;
+pub mod wire;
 
 pub use coord::Coord;
 pub use cpu::{FieldOutcome, Shape};
