@@ -568,7 +568,7 @@ pub fn key_digits(b: u32, fp: &[u64], ft: &[u64]) -> Vec<u32> {
 /// them against brute force. The rest describe its work and depend on the
 /// chunk order (the key) as well as the shape; they are here so that a GPU
 /// kernel's counts can be compared with them. **No ordinary test checks
-/// them**: only card-only audits of a device path compare its
+/// them**: only the card-only audits (`gpu::audit`) compare a device's
 /// `children`, `chunks` and `flat` with these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -1231,7 +1231,7 @@ mod tests {
         threaded_equals_single(|_, _, _| true);
     }
 
-    /// The threaded slice join at bases 64 and 65 on each thread count
+    /// The sampled check's CPU slice at bases 64 and 65 on each thread count
     /// of `MIDOUT_CPU_THREADS` (default `1,2,4`): every count and the
     /// survivors in order equal the first count's, with the time of each.
     /// Slices `MIDOUT_CPU_SLICES` as `base:slice,…` (default one of each).

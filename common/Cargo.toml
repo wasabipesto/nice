@@ -35,8 +35,8 @@ cubecl-metal = ["cubecl", "cubecl/metal"]
 # machines with ROCm installed.
 cubecl-hip = ["cubecl", "cubecl/hip"]
 # The middle-out join's card-only and long tests (tier (c) in the `midout`
-# module docs): whole fields, hours of CPU. In no default or umbrella
-# feature set, so CI never builds them.
+# module docs): whole fields, CUDA audits, hours of CPU. In no default or
+# umbrella feature set, so CI never builds them.
 midout-box-tests = ["cubecl"]
 
 [dependencies]
