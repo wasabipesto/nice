@@ -7,6 +7,9 @@
 //! tests share one `#[test]` entry point so that they run serially against a
 //! database they fully own.
 //!
+//! The submit path is tested through the endpoint, in the API crate
+//! (`api/src/midout.rs`).
+//!
 //! Requires `--features database`; without it this file compiles to nothing.
 
 #![cfg(feature = "database")]

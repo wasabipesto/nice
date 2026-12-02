@@ -10,11 +10,14 @@
 //!   `check_level = 0` whose claim has aged out, read from the partial index
 //!   `idx_midout_fields_cl0`; the walk passes only the live claims at the
 //!   front of that index.
+//! - [`submit_midout`]: one transaction per submission, every refusal of the
+//!   endpoint, and the canon or check it records.
 
 #![allow(clippy::cast_precision_loss)]
 
 use super::*;
-use crate::midout::wire::CoordClaim;
+use crate::midout::validate::{FieldRow, SubmissionBody, SubmittedResult, check_against_field};
+use crate::midout::wire::{CoordClaim, ReplyStatus};
 use anyhow::ensure;
 use diesel::sql_types::{Array, Integer, Numeric, Timestamptz};
 
@@ -112,6 +115,18 @@ pub struct MidoutFieldRecord {
 }
 
 impl MidoutFieldRecord {
+    /// The field's identity, as a submission must repeat it.
+    #[must_use]
+    pub fn row(&self) -> FieldRow {
+        FieldRow {
+            base: self.base,
+            coordinate: self.coordinate.clone(),
+            v_start: self.v_start,
+            v_size: self.v_size,
+            n_count: self.n_count,
+        }
+    }
+
     /// The claim that hands this field out under `claim_id`: `range_*` in
     /// `v`, `range_size` the field's count of `n`.
     #[must_use]
@@ -134,6 +149,22 @@ pub struct MidoutClaimRecord {
     pub field_id: u128,
     pub claim_time: DateTime<Utc>,
     pub user_ip: String,
+}
+
+/// An accepted middle-out submission.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MidoutSubmissionRecord {
+    pub submission_id: u128,
+    pub claim_id: u128,
+    pub field_id: u128,
+    pub submit_time: DateTime<Utc>,
+    pub elapsed_secs: f32,
+    pub user_ip: String,
+    pub disqualified: bool,
+    pub result: SubmittedResult,
+    /// `None` on the canon; `Some(false)` is a recorded disagreement.
+    pub matches_canon: Option<bool>,
+    pub telemetry: Option<Value>,
 }
 
 #[derive(Queryable, QueryableByName)]
@@ -171,6 +202,45 @@ struct ClaimPrivate {
     user_ip: String,
 }
 
+#[derive(Queryable)]
+#[diesel(table_name = midout_submissions)]
+struct SubmissionPrivate {
+    id: i64,
+    claim_id: i64,
+    field_id: i64,
+    submit_time: DateTime<Utc>,
+    elapsed_secs: f32,
+    username: String,
+    user_ip: String,
+    client_version: String,
+    disqualified: bool,
+    numbers: Value,
+    shape: String,
+    survivors: i64,
+    checked: i64,
+    slices: i64,
+    matches_canon: Option<bool>,
+    telemetry: Option<Value>,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = midout_submissions)]
+struct SubmissionPrivateNew {
+    claim_id: i64,
+    field_id: i64,
+    elapsed_secs: f32,
+    username: String,
+    user_ip: String,
+    client_version: String,
+    numbers: Value,
+    shape: String,
+    survivors: i64,
+    checked: i64,
+    slices: i64,
+    matches_canon: Option<bool>,
+    telemetry: Option<Value>,
+}
+
 fn field_to_public(p: FieldPrivate) -> Result<MidoutFieldRecord> {
     use conversions::*;
     Ok(MidoutFieldRecord {
@@ -194,6 +264,56 @@ fn claim_to_public(p: ClaimPrivate) -> Result<MidoutClaimRecord> {
         field_id: i64_to_u128(p.field_id)?,
         claim_time: p.claim_time,
         user_ip: p.user_ip,
+    })
+}
+
+/// Nice numbers are stored as decimal strings, as the wire carries them
+/// (base-64 numbers are past 2^64, where JSON numbers lose precision).
+fn numbers_to_json(numbers: &[u128]) -> Value {
+    Value::Array(
+        numbers
+            .iter()
+            .map(|n| Value::String(n.to_string()))
+            .collect(),
+    )
+}
+
+fn numbers_of_json(v: &Value) -> Result<Vec<u128>> {
+    let Value::Array(items) = v else {
+        bail!("stored numbers are not a list: {v}");
+    };
+    items
+        .iter()
+        .map(|x| {
+            x.as_str()
+                .and_then(|s| s.parse::<u128>().ok())
+                .ok_or_else(|| anyhow!("stored number {x} is not a decimal string"))
+        })
+        .collect()
+}
+
+fn submission_to_public(p: SubmissionPrivate) -> Result<MidoutSubmissionRecord> {
+    use conversions::*;
+    let counter = |x: i64| u64::try_from(x).map_err(|_| anyhow!("negative counter {x}"));
+    Ok(MidoutSubmissionRecord {
+        submission_id: i64_to_u128(p.id)?,
+        claim_id: i64_to_u128(p.claim_id)?,
+        field_id: i64_to_u128(p.field_id)?,
+        submit_time: p.submit_time,
+        elapsed_secs: p.elapsed_secs,
+        user_ip: p.user_ip,
+        disqualified: p.disqualified,
+        result: SubmittedResult {
+            username: p.username,
+            client_version: p.client_version,
+            nice_numbers: numbers_of_json(&p.numbers)?,
+            shape: p.shape,
+            survivors: counter(p.survivors)?,
+            checked: counter(p.checked)?,
+            slices: counter(p.slices)?,
+        },
+        matches_canon: p.matches_canon,
+        telemetry: p.telemetry,
     })
 }
 
@@ -435,5 +555,218 @@ pub fn try_claim_midout_field(
             ))
             .get_result(conn)?;
         Ok(Some((claim_to_public(claim)?, field_to_public(field)?)))
+    })
+}
+
+/// What an accepted submission was recorded as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidoutSubmitted {
+    pub submission_id: u128,
+    pub status: ReplyStatus,
+    /// `None` for a canon or a resubmission; for a check, whether it agrees
+    /// with the canon.
+    pub matches_canon: Option<bool>,
+    /// The field's base and id.
+    pub base: u32,
+    pub field_id: u128,
+    /// For a check, the canon it was compared with: its submission id and
+    /// result.
+    pub canon: Option<(u128, SubmittedResult)>,
+}
+
+/// Why a submission was not recorded.
+#[derive(Debug)]
+pub enum MidoutSubmitError {
+    /// The claim id is not a middle-out claim (404).
+    UnknownClaim(u128),
+    /// The body is not a search of the claim's field (422).
+    NotTheField(String),
+    /// The claim was submitted before with another result (409).
+    Conflict(String),
+    /// Stored data the server cannot read (500).
+    Internal(String),
+    /// The field is recorded as searched but its canon submission is gone
+    /// (an operator's edit), so a further search cannot be compared with it
+    /// (409: retrying cannot help).
+    CanonMissing(String),
+    /// The database failed; nothing was written (503).
+    Database(anyhow::Error),
+}
+
+impl std::fmt::Display for MidoutSubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownClaim(id) => write!(f, "unknown claim {id}"),
+            Self::NotTheField(m)
+            | Self::Conflict(m)
+            | Self::Internal(m)
+            | Self::CanonMissing(m) => f.write_str(m),
+            Self::Database(e) => write!(f, "database error: {e}"),
+        }
+    }
+}
+
+impl From<diesel::result::Error> for MidoutSubmitError {
+    fn from(e: diesel::result::Error) -> Self {
+        Self::Database(e.into())
+    }
+}
+
+fn internal(e: impl std::fmt::Display) -> MidoutSubmitError {
+    MidoutSubmitError::Internal(e.to_string())
+}
+
+/// Record a middle-out submission, in one transaction, after every check
+/// of the endpoint that needs the database:
+///
+/// 1. the claim id is a middle-out claim, else [`MidoutSubmitError::UnknownClaim`];
+/// 2. the body is a search of the claim's field ([`check_against_field`]),
+///    else [`MidoutSubmitError::NotTheField`];
+/// 3. a submission under the same claim before: the same result
+///    ([`SubmittedResult::same`]) is `already_recorded` with the stored id,
+///    another is [`MidoutSubmitError::Conflict`];
+/// 4. a field at level 0 (also when its claim has expired): the canon, and
+///    the field goes to level 1;
+/// 5. a field searched before: a check, with `matches_canon` from
+///    [`SubmittedResult::agrees`]; an agreeing check takes a level-1 field
+///    to level 2. A field searched before whose canon row is missing is
+///    [`MidoutSubmitError::CanonMissing`].
+///
+/// The field row is locked (`FOR NO KEY UPDATE`) before anything is read
+/// about its submissions, so two submissions for one field are decided one
+/// after the other: one canon per field, one accepted submission per claim.
+#[allow(clippy::too_many_lines)]
+pub fn submit_midout(
+    conn: &mut PgConnection,
+    body: &SubmissionBody,
+    user_ip: &str,
+) -> Result<MidoutSubmitted, MidoutSubmitError> {
+    let Ok(claim_id) = i64::try_from(body.claim_id) else {
+        return Err(MidoutSubmitError::UnknownClaim(body.claim_id));
+    };
+    conn.transaction::<_, MidoutSubmitError, _>(|conn| {
+        let claim: Option<ClaimPrivate> =
+            midout_claims::table.find(claim_id).first(conn).optional()?;
+        let Some(claim) = claim else {
+            return Err(MidoutSubmitError::UnknownClaim(body.claim_id));
+        };
+        let field: FieldPrivate = midout_fields::table
+            .find(claim.field_id)
+            .for_no_key_update()
+            .first(conn)?;
+        let field = field_to_public(field).map_err(internal)?;
+        let row = field.row();
+        let coord = row.coord().map_err(internal)?;
+        check_against_field(body, &row, &coord).map_err(MidoutSubmitError::NotTheField)?;
+        let result = SubmittedResult::of_body(body).map_err(internal)?;
+        let counter = |name: &str, x: u64| {
+            i64::try_from(x).map_err(|_| {
+                MidoutSubmitError::NotTheField(format!(
+                    "{name} {x} is past the largest stored counter"
+                ))
+            })
+        };
+        let (survivors, checked, slices) = (
+            counter("survivors", result.survivors)?,
+            counter("checked", result.checked)?,
+            counter("slices", result.slices)?,
+        );
+
+        let prior: Option<SubmissionPrivate> = midout_submissions::table
+            .filter(midout_submissions::claim_id.eq(claim_id))
+            .first(conn)
+            .optional()?;
+        if let Some(prior) = prior {
+            let prior = submission_to_public(prior).map_err(internal)?;
+            return if prior.result.same(&result) {
+                Ok(MidoutSubmitted {
+                    submission_id: prior.submission_id,
+                    status: ReplyStatus::AlreadyRecorded,
+                    matches_canon: None,
+                    base: field.base,
+                    field_id: field.field_id,
+                    canon: None,
+                })
+            } else {
+                Err(MidoutSubmitError::Conflict(format!(
+                    "claim {} was submitted before with another result (submission {})",
+                    body.claim_id, prior.submission_id
+                )))
+            };
+        }
+
+        let canon = if field.check_level == 0 {
+            None
+        } else {
+            let missing = |what: String| {
+                MidoutSubmitError::CanonMissing(format!(
+                    "field {} is recorded as searched (level {}) but {what}, so this search cannot be \
+                     compared with it; nothing was recorded, and the field needs an operator to reset it",
+                    field.field_id, field.check_level
+                ))
+            };
+            let canon_id = field
+                .canon_submission_id
+                .ok_or_else(|| missing("it has no canon submission".to_string()))?;
+            let canon_i = conversions::u128_to_i64(canon_id).map_err(internal)?;
+            let canon: Option<SubmissionPrivate> = midout_submissions::table
+                .find(canon_i)
+                .first(conn)
+                .optional()?;
+            let canon = canon.ok_or_else(|| {
+                missing(format!("its canon submission {canon_id} does not exist"))
+            })?;
+            Some(submission_to_public(canon).map_err(internal)?)
+        };
+        let matches_canon = canon.as_ref().map(|c| result.agrees(&c.result));
+
+        let elapsed = (Utc::now() - claim.claim_time).num_milliseconds() as f32 / 1000f32;
+        let new = SubmissionPrivateNew {
+            claim_id,
+            field_id: claim.field_id,
+            elapsed_secs: elapsed,
+            username: result.username.clone(),
+            user_ip: user_ip.to_string(),
+            client_version: result.client_version.clone(),
+            numbers: numbers_to_json(&result.nice_numbers),
+            shape: result.shape.clone(),
+            survivors,
+            checked,
+            slices,
+            matches_canon,
+            telemetry: body.telemetry.clone(),
+        };
+        let submission_id: i64 = diesel::insert_into(midout_submissions::table)
+            .values(&new)
+            .returning(midout_submissions::id)
+            .get_result(conn)?;
+
+        let status = match matches_canon {
+            None => {
+                diesel::update(midout_fields::table.find(claim.field_id))
+                    .set((
+                        midout_fields::check_level.eq(1),
+                        midout_fields::canon_submission_id.eq(Some(submission_id)),
+                    ))
+                    .execute(conn)?;
+                ReplyStatus::Canon
+            }
+            Some(agrees) => {
+                if agrees && field.check_level == 1 {
+                    diesel::update(midout_fields::table.find(claim.field_id))
+                        .set(midout_fields::check_level.eq(2))
+                        .execute(conn)?;
+                }
+                ReplyStatus::Check
+            }
+        };
+        Ok(MidoutSubmitted {
+            submission_id: conversions::i64_to_u128(submission_id).map_err(internal)?,
+            status,
+            matches_canon,
+            base: field.base,
+            field_id: field.field_id,
+            canon: canon.map(|c| (c.submission_id, c.result)),
+        })
     })
 }
