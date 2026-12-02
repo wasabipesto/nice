@@ -67,10 +67,10 @@ jobs:
               # Apple's GPU compiler gets a division or remainder by a constant
               # that is not a power of two wrong when the dividend is a right
               # shift by half the word (x >> 16, or a u64's high word), and no
-              # runner here has that compiler. The two wgsl_dump_for_lint
+              # runner here has that compiler. The three wgsl_dump_for_lint
               # tests compile the browser kernel, the native detailed kernels
               # and the stride and join kernels at a few bases, and the
-              # middle-out join's kernels at base 64 (at the device's
+              # middle-out join's kernels at bases 64 and 65 (at the device's
               # plane width and at widths 32 and 64; the split-fault emulation
               # build the tests use at the device's width, beside production's
               # build at every width: `:emul=`); CubeCL logs their WGSL,
@@ -84,7 +84,8 @@ jobs:
                   cargo test --release --features cubecl -p nice_common --lib -- \
                       --ignored --exact --nocapture --test-threads 1 \
                       cubecl_backend::tests::wgsl_dump_for_lint \
-                      midout::gpu::tests::wgsl_dump_for_lint
+                      midout::gpu::tests::wgsl_dump_for_lint \
+                      midout::gpu_wide::tests::wgsl_dump_for_lint
                   python3 scripts/wgsl-lint.py "$CUBECL_DEBUG_LOG" \
                       --require DetailedKernelU32@80 --require DetailedFdKernelU32@40 \
                       --require DetailedFdKernelU32@50 \
@@ -109,7 +110,19 @@ jobs:
                       --require-present Scatter3Kernel --require-present DoneKernel \
                       --require-present TdigzKernel --require-present ToprecKernel \
                       --require-present Tops5Kernel --require-present TscanKernel \
-                      --require-present Tdigz2Kernel --require-present Toprec2Kernel
+                      --require-present Tdigz2Kernel --require-present Toprec2Kernel \
+                      --require WideKernel@65:w=32:emul=false --require WideKernel@65:w=64:emul=false \
+                      --require WideKernel@65:emul=true \
+                      --require WhistKernel@65:w=32 --require WhistKernel@65:w=64 \
+                      --require Wtops5Kernel@65:w=32:emul=false --require Wtops5Kernel@65:w=64:emul=false \
+                      --require Wtops5Kernel@65:emul=true \
+                      --require Wtops1Kernel@65:w=32 --require Wtops1Kernel@65:w=64 \
+                      --require-present Wtops2Kernel \
+                      --require WscatterKernel@65 --require WexpandKernel@65:emul=false \
+                      --require WexpandKernel@65:emul=true \
+                      --require WcheckKernel@65 --require WscanKernel:seg=false \
+                      --require WsortKernel --require-present WscanKernel:seg=true \
+                      --require-present WtdigzKernel@65 --require-present WdoneKernel
 
             - name: Keep the WGSL the lint read
               if: failure()

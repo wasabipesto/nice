@@ -4272,4 +4272,57 @@ mod tests {
             .map(|s| s.parse().unwrap());
         wide_slices_equal(&cases, classes);
     }
+
+    /// The WGSL of every base-65 kernel for CI's Apple-division lint (`scripts/wgsl-lint.py`, beside
+    /// `cubecl_backend::tests::wgsl_dump_for_lint`); does nothing unless `CUBECL_DEBUG_LOG` is set. The client
+    /// route's join (`WideCaps::for_base(65)`, the base's coordinate and shape), 4 classes per batch, one slice's
+    /// first batch, compiled for the device's plane width and for widths 32 and 64 (the compile-only path where
+    /// the device's differs): production's kernels (no split emulation) at every width, and the split emulation
+    /// build (the tests' kernels) at the device's width. Nothing is checked: only the batch runs, so the slice's
+    /// accounts fail (and under a forced width the plane checks too), which the output shows.
+    #[test]
+    #[ignore = "requires a wgpu device"]
+    fn wgsl_dump_for_lint() {
+        if std::env::var_os("CUBECL_DEBUG_LOG").is_none() {
+            println!("CUBECL_DEBUG_LOG is not set; no shaders to dump");
+            return;
+        }
+        // irrefutable without the CUDA or HIP runtime
+        #[allow(irrefutable_let_patterns)]
+        let crate::cubecl_backend::CubeclContext::Wgpu { client, .. } =
+            crate::cubecl_backend::CubeclContext::new_default().expect("CubeCL init")
+        else {
+            panic!("not a wgpu device");
+        };
+        let coord = Coord::for_base(65).unwrap();
+        let sh = Shape::for_coord(&coord);
+        let pip = 717_171_717u64;
+        let dev_w = client.properties().hardware.plane_size_max;
+        let mut widths = vec![None];
+        widths.extend([32u32, 64].into_iter().filter(|&w| w != dev_w).map(Some));
+        for force_w in widths {
+            let mut caps = WideCaps::for_base(65);
+            // runtime sizes only (no comptime value), cut so that every binding fits lavapipe's 128 MiB at W 8
+            (caps.classes, caps.survivors, caps.parents) = (4, 20_000_000, 2_000_000);
+            let mut gj = WideJoin::with_width(client.clone(), caps, &coord, sh, force_w).unwrap();
+            gj.batches.truncate(1);
+            let emuls: &[bool] = if force_w.is_none() {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for &emul in emuls {
+                gj.set_split_emulation(emul);
+                let r = gj
+                    .rank_of(pip)
+                    .and_then(|rank| gj.run_slice(pip, &rank))
+                    .map(|x| x.0);
+                println!(
+                    "W {} base 65 slice {pip} (split emulation {emul}): {:?}",
+                    gj.w,
+                    r.err()
+                );
+            }
+        }
+    }
 }
