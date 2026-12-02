@@ -19,16 +19,21 @@
 //!   (bijection, padding, the digits a field fixes), the CPU reference
 //!   against brute force on small bases, the top certificate. They run in
 //!   every `cargo test` (the device module's ones with `--features cubecl`).
-//! - **(b) device, CI-sized** (`#[ignore]`, named `cubecl_midout_*`): a
-//!   few base-64 slices' tops against the host's. CI's lavapipe job runs
-//!   them with both compilers: `cargo test --release --features cubecl -p
-//!   nice_common -- --ignored` (WGSL) and `--features cubecl-spirv ... --
-//!   --ignored cubecl_` (SPIR-V). On a CUDA card: `--features cubecl-cuda`
-//!   and `MIDOUT_CUDA=1`.
-//! - **(c) long** (feature `midout-box-tests`, in no default or umbrella
-//!   set, so CI never builds them): the CPU reference on every slice of the
-//!   small bases and on real slices of bases 64 and 65. Their sizes come
-//!   from `MIDOUT_*` variables, each documented on its test.
+//! - **(b) device, CI-sized** (`#[ignore]`, named `cubecl_midout_*`): one
+//!   base-64 slice's first batch against the CPU reference (its device tops
+//!   against the host's), and the check's rebuild of one class. 4 classes
+//!   per batch (lavapipe's bindings are at most 128 MiB). CI's lavapipe job
+//!   runs them with both compilers: `cargo test --release --features cubecl
+//!   -p nice_common -- --ignored` (WGSL) and `--features cubecl-spirv ...
+//!   -- --ignored cubecl_` (SPIR-V). On a CUDA card: `--features
+//!   cubecl-cuda` and `MIDOUT_CUDA=1`.
+//! - **(c) card-only or long** (feature `midout-box-tests`, in no default or
+//!   umbrella set, so CI never builds them): the CPU reference on every slice
+//!   of the small bases and on real slices of bases 64 and 65; whole base-64
+//!   slices on the device. Their sizes come from `MIDOUT_*` variables, each
+//!   documented on its test; for example `MIDOUT_CUDA=1 cargo test --release
+//!   -p nice_common --features cubecl-cuda,midout-box-tests --lib --
+//!   --ignored gpu_slices_equal_cpu`.
 
 pub mod arith;
 pub mod coord;
