@@ -11,3 +11,6 @@ license-file.workspace = true
 [dependencies]
 nice_common = { workspace = true, features = ["database"] }
 clap = { version = "4.6.1" }
+
+[dev-dependencies]
+diesel = { version = "2.3", features = ["postgres"] }

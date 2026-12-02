@@ -16,6 +16,22 @@
 use super::*;
 use anyhow::anyhow;
 
+/// How many submission ids below the snapshot the jobs hold the watermark
+/// and both search totals' cursors back.
+///
+/// `MAX(id)` is not a transactionally safe boundary: a submission whose id was
+/// allocated before the snapshot can commit after it, and a watermark set at
+/// the snapshot would skip it forever. Holding the watermark this many ids
+/// back means such stragglers are re-examined next run. Everything keyed on
+/// the watermark is idempotent, so the only cost is re-processing a few
+/// seconds' worth of submissions twice (~58/s arrive as of writing).
+///
+/// The search totals (n-range and middle-out) are counted up to the same
+/// boundary, on the same assumption that anything this far below the
+/// snapshot has committed. Their cursors are exact rather than re-processed,
+/// so the newest submissions are counted by a later run instead of twice.
+pub const WATERMARK_SAFETY_MARGIN: i64 = 10_000;
+
 const MISSING_ROW: &str =
     "job_state has no row with id = 1; apply schema/migrations/2026-08-20_job_state.sql";
 

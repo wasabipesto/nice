@@ -2949,6 +2949,7 @@ name = "nice_jobs"
 version = "3.4.9-dev"
 dependencies = [
  "clap",
+ "diesel",
  "nice_common",
 ]
 

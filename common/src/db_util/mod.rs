@@ -25,6 +25,7 @@ pub mod conversions;
 pub mod fields;
 pub mod job_state;
 pub mod midout;
+pub mod midout_jobs;
 pub mod submissions;
 
 /// The connection every function here takes (what
