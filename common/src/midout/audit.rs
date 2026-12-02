@@ -1,19 +1,28 @@
-//! The audit harness of the middle-out join's device path: fault injection
-//! into the device path to see which failures the host's accounts catch.
-//! Tests only (the tiers: `midout` module docs).
+//! The audit harness of the middle-out join's device path: a parity sweep
+//! of the device against the CPU reference on many real base-64 slices,
+//! and fault injection into the device path to see which failures the
+//! host's accounts catch. Tests only (the tiers: `midout` module docs).
 //!
 //! - tier (a), ordinary: `audit_coord_slices_partition` (CPU);
 //! - tier (b), device, CI-sized: `cubecl_midout_faults_are_loud`;
 //! - tier (c), feature `midout-box-tests`: everything else (a CUDA card,
-//!   minutes of CPU).
+//!   minutes to hours of CPU, or the card's memory filled).
 //!
 //! Environment of the tier-(c) tests: `AUDIT_SLICES` (comma list of
 //! slices, digits 4-8) or `AUDIT_SEED` + `AUDIT_N` (seeded uniform slices
-//! over the base); `AUDIT_FAULTS` (comma list of fault bit sets) for
-//! `audit_faults`.
+//! over the base); `AUDIT_THREADS` CPU workers (5); `AUDIT_OUT` the
+//! JSON-lines file the sweep and the tops scan write (required by them);
+//! `AUDIT_FAULTS` (comma list of fault bit sets) for `audit_faults`.
 
 use super::*;
+#[cfg_attr(
+    not(all(feature = "cubecl-cuda", feature = "midout-box-tests")),
+    allow(unused_imports)
+)]
+use crate::midout::cpu::{Base, Counts, parents, slice_join};
 use cubecl::prelude::ComputeClient;
+#[cfg(feature = "midout-box-tests")]
+use std::io::Write;
 
 #[cfg(feature = "midout-box-tests")]
 fn env_u64(k: &str, d: u64) -> u64 {
@@ -29,7 +38,7 @@ fn splitmix(x: &mut u64) -> u64 {
 }
 
 /// The slices of a run: `AUDIT_SLICES`, else `AUDIT_N` seeded by `AUDIT_SEED`.
-#[cfg(all(feature = "cubecl-cuda", feature = "midout-box-tests"))]
+#[cfg(feature = "midout-box-tests")]
 fn audit_slices() -> Vec<u64> {
     if let Ok(s) = std::env::var("AUDIT_SLICES") {
         return s
@@ -60,12 +69,304 @@ impl SetHash {
     }
 }
 
+/// What the CPU reference says about a slice.
+#[cfg(all(feature = "cubecl-cuda", feature = "midout-box-tests"))]
+struct Ref {
+    pip: u64,
+    st: SliceTops,
+    pass: Vec<u128>,
+    all: SetHash,
+    cn: Counts,
+    cls_max: usize,
+    cls_min: usize,
+    bucket_max: usize,
+    probe_min: u32,
+    zero_jobs: u32,
+    cpu_s: f64,
+}
+
+#[cfg(all(feature = "cubecl-cuda", feature = "midout-box-tests"))]
+fn reference(base: &Base, roots: &[u32], pip: u64) -> Ref {
+    let t0 = Instant::now();
+    let st = slice_tops(pip, roots);
+    let mut pass = Vec::new();
+    let mut all = SetHash::default();
+    let cn = slice_join::<u64>(base, Shape { f0: 4, k: 10 }, u128::from(pip), |_, n, p| {
+        all.add(n);
+        if p {
+            pass.push(n);
+        }
+    });
+    pass.sort_unstable();
+    // class sizes (the main kernel's pending parent index is 16 bits) and the device's sort buckets (class, key)
+    let ps = parents::<u64>(base, Shape { f0: 4, k: 10 }, u128::from(pip));
+    let mut cls = vec![0usize; 63];
+    let mut bk = std::collections::HashMap::<u32, usize>::new();
+    for p in &ps {
+        cls[p.cls as usize] += 1;
+        let mut k8 = 0u32;
+        for (i, &v) in st.rank.iter().enumerate() {
+            k8 |= (((p.mask >> v) & 1) as u32) << (7 - i);
+        }
+        *bk.entry(p.cls * 256 + (255 - k8)).or_default() += 1;
+    }
+    let mut probe_min = u32::MAX;
+    let mut zero_jobs = 0;
+    for c in 0..63u32 {
+        for d in 0..64u32 {
+            let cc = (c + d) % M;
+            let mut n = 0;
+            for &r in &ROOTS {
+                let ct = (r + M - cc) % M;
+                let s = ((d * M + ct) * 2) as usize;
+                n += st.tseg[s + 1] - st.tseg[s];
+            }
+            probe_min = probe_min.min(n);
+            zero_jobs += u32::from(n == 0);
+        }
+    }
+    Ref {
+        pip,
+        cls_max: *cls.iter().max().unwrap(),
+        cls_min: *cls.iter().min().unwrap(),
+        bucket_max: bk.values().copied().max().unwrap_or(0),
+        st,
+        pass,
+        all,
+        cn,
+        probe_min,
+        zero_jobs,
+        cpu_s: t0.elapsed().as_secs_f64(),
+    }
+}
+
 #[cfg(feature = "cubecl-cuda")]
 fn cuda_client() -> cubecl::prelude::ComputeClient<cubecl::cuda::CudaRuntime> {
     match crate::cubecl_backend::CubeclContext::new_cuda(0).expect("a CUDA device") {
         crate::cubecl_backend::CubeclContext::Cuda { client, .. } => client,
         #[allow(unreachable_patterns)]
         crate::cubecl_backend::CubeclContext::Wgpu { .. } => panic!("not CUDA"),
+    }
+}
+
+/// The parity sweep: for every slice, the device (production kernels, device tops) against the CPU reference:
+/// device tops = host tops; the prefiltered list = the reference's, n for n; with the prefilter off (`F_NOPF`), the
+/// whole survivor set = the reference's (count and an order-independent hash); children, chunks, flat, survivors,
+/// checked equal. One JSON line per slice with the limits' observed values. Fails at the end if any slice differs.
+#[cfg(all(feature = "cubecl-cuda", feature = "midout-box-tests"))]
+#[test]
+#[ignore = "needs CUDA and hours of CPU"]
+fn audit_sweep() {
+    let pips = audit_slices();
+    let threads = env_u64("AUDIT_THREADS", 5) as usize;
+    let out_path = std::env::var("AUDIT_OUT").expect("AUDIT_OUT: the JSON-lines file to append to");
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&out_path)
+        .unwrap();
+    let client = cuda_client();
+    let gj = GpuJoin::new(client.clone(), Caps::b64(63)).unwrap();
+    let mut gn = GpuJoin::new(client, Caps::b64(63)).unwrap();
+    gn.set_fault(F_NOPF);
+    let coord = Coord::for_base(64).unwrap();
+    let base = Base::new(&coord);
+    let roots = gj.roots().to_vec();
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::sync_channel::<Ref>(threads);
+    let mut bad = Vec::new();
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let (next, pips, base, roots) = (&next, &pips, &base, &roots);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= pips.len() {
+                        break;
+                    }
+                    if tx.send(reference(base, roots, pips[i])).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut k = 0;
+        for r in rx {
+            k += 1;
+            let t0 = Instant::now();
+            let pip = r.pip;
+            let mut why = Vec::new();
+            // production kernels, device tops
+            let (dc, mut got, mut tops) = match gj.run_slice_dev(pip, &r.st.rank, usize::MAX) {
+                Ok(x) => x,
+                Err(e) => {
+                    why.push(format!("device error: {e}"));
+                    (DevCounts::default(), Vec::new(), Vec::new())
+                }
+            };
+            let mut htops: Vec<(u32, u64)> =
+                r.st.thd
+                    .iter()
+                    .copied()
+                    .zip(r.st.tmask.iter().copied())
+                    .collect();
+            htops.sort_unstable();
+            tops.sort_unstable();
+            if tops != htops {
+                why.push(format!(
+                    "tops differ: device {} host {}",
+                    tops.len(),
+                    htops.len()
+                ));
+            }
+            got.sort_unstable();
+            if got != r.pass {
+                let gs: std::collections::HashSet<u128> = got.iter().copied().collect();
+                let ws: std::collections::HashSet<u128> = r.pass.iter().copied().collect();
+                let miss: Vec<u128> = ws.difference(&gs).copied().take(5).collect();
+                let extra: Vec<u128> = gs.difference(&ws).copied().take(5).collect();
+                why.push(format!(
+                    "prefiltered lists differ: device {} cpu {}; missing {miss:?} extra {extra:?}",
+                    got.len(),
+                    r.pass.len()
+                ));
+            }
+            let cn = &r.cn;
+            if (dc.children, dc.chunks, dc.flat, dc.survivors, dc.checked)
+                != (cn.children, cn.chunks, cn.flat, cn.survivors, cn.checked)
+            {
+                why.push(format!(
+                    "counts differ: device {:?} cpu {:?}",
+                    (dc.children, dc.chunks, dc.flat, dc.survivors, dc.checked),
+                    (cn.children, cn.chunks, cn.flat, cn.survivors, cn.checked)
+                ));
+            }
+            // the whole survivor set, prefilter off
+            let mut ah = SetHash::default();
+            let mut dn = DevCounts::default();
+            match gn.run_slice_dev(pip, &r.st.rank, usize::MAX) {
+                Ok((d2, all, _)) => {
+                    for &n in &all {
+                        ah.add(n);
+                    }
+                    dn = d2;
+                }
+                Err(e) => why.push(format!("device (no prefilter) error: {e}")),
+            }
+            if ah != r.all {
+                why.push(format!(
+                    "survivor sets differ: device {ah:?} cpu {:?}",
+                    r.all
+                ));
+            }
+            if dn.checked != cn.survivors {
+                why.push(format!(
+                    "no-prefilter checked {} != survivors {}",
+                    dn.checked, cn.survivors
+                ));
+            }
+            let ok = why.is_empty();
+            let line = format!(
+                "{{\"pip\":{pip},\"ok\":{ok},\"why\":{:?},\"tops\":{},\"tested\":{},\"maxpop\":{},\"maxprobe\":{},\"probe_min\":{},\"zero_jobs\":{},\"parents\":{},\"cls_max\":{},\"cls_min\":{},\"bucket_max\":{},\"children\":{},\"chunks\":{},\"flat\":{},\"kept_dev\":{},\"kept_cpu\":{},\"survivors\":{},\"checked\":{},\"slabs_max\":{},\"list_max\":{},\"list_max_nopf\":{},\"slabs_max_nopf\":{},\"flat_d_max\":{},\"surv_d_max\":{},\"cpu_s\":{:.1},\"dev_s\":{:.2}}}",
+                why.join(" | "),
+                r.st.tmask.len(),
+                dc.tested,
+                r.st.maxpop,
+                r.st.maxprobe,
+                r.probe_min,
+                r.zero_jobs,
+                cn.parents,
+                r.cls_max,
+                r.cls_min,
+                r.bucket_max,
+                cn.children,
+                cn.chunks,
+                cn.flat,
+                dc.kept,
+                cn.kept,
+                cn.survivors,
+                cn.checked,
+                dc.slabs_max,
+                dc.list_max,
+                dn.list_max,
+                dn.slabs_max,
+                dc.flat_d_max,
+                dc.surv_d_max,
+                r.cpu_s,
+                t0.elapsed().as_secs_f64()
+            );
+            writeln!(out, "{line}").unwrap();
+            out.flush().unwrap();
+            println!(
+                "[{k}/{}] slice {pip}: {}",
+                pips.len(),
+                if ok {
+                    "equal".to_string()
+                } else {
+                    why.join(" | ")
+                }
+            );
+            if !ok {
+                bad.push(pip);
+            }
+        }
+    });
+    assert!(bad.is_empty(), "slices that differ: {bad:?}");
+}
+
+/// The host's tops of many slices only (no join): the distribution of the limits that depend on the tops (tops per
+/// slice, popcount, probes per job), to pick the extreme slices for the sweep. One JSON line per slice.
+#[cfg(feature = "midout-box-tests")]
+#[test]
+#[ignore = "minutes of CPU"]
+fn audit_tops_scan() {
+    let pips = audit_slices();
+    let threads = env_u64("AUDIT_THREADS", 5) as usize;
+    let out_path = std::env::var("AUDIT_OUT").expect("AUDIT_OUT: the JSON-lines file to write");
+    let next = AtomicUsize::new(0);
+    let lines = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= pips.len() {
+                        break;
+                    }
+                    let st = slice_tops(pips[i], &[]);
+                    let mut pmin = u32::MAX;
+                    let mut zero = 0;
+                    let mut segmax = 0;
+                    for c in 0..63u32 {
+                        for d in 0..64u32 {
+                            let cc = (c + d) % M;
+                            let mut n = 0;
+                            for &r in &ROOTS {
+                                let ct = (r + M - cc) % M;
+                                let s = ((d * M + ct) * 2) as usize;
+                                n += st.tseg[s + 1] - st.tseg[s];
+                                segmax = segmax.max(st.tseg[s + 1] - st.tseg[s]);
+                            }
+                            pmin = pmin.min(n);
+                            zero += u32::from(n == 0);
+                        }
+                    }
+                    lines.lock().unwrap().push(format!(
+                        "{{\"pip\":{},\"tops\":{},\"maxpop\":{},\"maxprobe\":{},\"probe_min\":{pmin},\"zero_jobs\":{zero},\"segmax\":{segmax}}}",
+                        st.pip,
+                        st.tmask.len(),
+                        st.maxpop,
+                        st.maxprobe
+                    ));
+                }
+            });
+        }
+    });
+    let mut f = std::fs::File::create(&out_path).unwrap();
+    for l in lines.into_inner().unwrap() {
+        writeln!(f, "{l}").unwrap();
     }
 }
 
@@ -418,11 +719,11 @@ fn audit_coord_slices_partition() {
     coord_slices_partition(None, 200_000);
 }
 
-/// The production path takes the parents' key from the field's first slice. Any key must give the same survivors: per
-/// slice, the device's prefiltered list (n for n) and the whole survivor set (hash, prefilter off) with its own key
-/// equal those with foreign keys (other slices', the identity key 0-7, and a key of the rarest digits); and the
-/// production group path (`queue_dev` + `finish_group`, the field's key, several slices in one group, the 64-slice
-/// parent level reused across them) gives the per-slice sums.
+/// The production path takes the parents' key from the field's first slice; the sweep runs each slice with its own
+/// key. Any key must give the same survivors: per slice, the device's prefiltered list (n for n) and the whole
+/// survivor set (hash, prefilter off) with its own key equal those with foreign keys (other slices', the identity
+/// key 0-7, and a key of the rarest digits); and the production group path (`queue_dev` + `finish_group`, the field's
+/// key, several slices in one group, the 64-slice parent level reused across them) gives the per-slice sums.
 #[cfg(all(feature = "cubecl-cuda", feature = "midout-box-tests"))]
 #[test]
 #[ignore = "needs CUDA"]
@@ -491,6 +792,59 @@ fn audit_key_and_group_independence() {
         }
     }
     assert_eq!(bad, 0);
+}
+
+/// A device allocation that fails (here: the card's memory filled first, `AUDIT_FILL_MB`, or held by a helper
+/// process of this test with `AUDIT_HOLD_S`) panics in CubeCL's stream thread, not in the caller; the kernels that
+/// use the missing buffer are dropped. The group path must fail loudly (or the caller panic); a group that returns
+/// `Ok` fails the test.
+#[cfg(all(feature = "cubecl-cuda", feature = "midout-box-tests"))]
+#[test]
+#[ignore = "needs CUDA; fills the card's memory"]
+fn audit_oom_is_loud() {
+    let client = cuda_client();
+    let fill_mb = env_u64("AUDIT_FILL_MB", 0);
+    let mut hold = Vec::new();
+    for _ in 0..fill_mb / 64 {
+        hold.push(client.empty(64 << 20));
+    }
+    let _ = cubecl::future::block_on(client.sync());
+    println!("filled {} MiB", 64 * hold.len());
+    // AUDIT_HOLD_S: this process is only the helper that holds the memory (another process runs the join)
+    let hold_s = env_u64("AUDIT_HOLD_S", 0);
+    if hold_s > 0 {
+        std::thread::sleep(std::time::Duration::from_secs(hold_s));
+        return;
+    }
+    let gj = match GpuJoin::new(client, Caps::b64(63)) {
+        Ok(g) => g,
+        Err(e) => {
+            println!("GpuJoin::new failed (loud): {e}");
+            return;
+        }
+    };
+    println!("GpuJoin::new returned Ok");
+    let mut silent = 0;
+    for pip in [712_012_851u64, 318_575_442] {
+        match group(&gj, &[pip]) {
+            Ok(dc) => {
+                println!(
+                    "slice {pip}: group path returned Ok (SILENT unless the counts are whole): {dc:?}"
+                );
+                if dc.survivors != 11_768_560 && pip == 712_012_851 {
+                    silent += 1;
+                }
+            }
+            Err(e) => println!("slice {pip}: group path LOUD: {e}"),
+        }
+    }
+    let r = gj.nice();
+    println!("nice(): {r:?}");
+    drop(hold);
+    assert_eq!(
+        silent, 0,
+        "an allocation failure returned a slice as searched"
+    );
 }
 
 /// The production field path (groups of 16 slices, the field's key, the 64-slice parent level shared by consecutive

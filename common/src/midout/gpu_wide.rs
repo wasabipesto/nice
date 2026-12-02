@@ -6112,6 +6112,113 @@ mod tests {
         on_wide_device!(|c| go(c, b, tn, nsl, classes));
     }
 
+    /// On the wide path: a failed device allocation (`AUDIT_FILL_MB` filled first, in
+    /// process) must not return a slice as searched. Base 65 slice 717171717 (16,482,926 survivors).
+    #[cfg(feature = "midout-box-tests")]
+    #[test]
+    #[ignore = "needs CUDA; fills the card's memory"]
+    #[cfg(feature = "cubecl-cuda")]
+    fn wide_oom_is_loud() {
+        let client = wcuda_client();
+        let fill_mb: u64 = std::env::var("AUDIT_FILL_MB").map_or(0, |x| x.parse().unwrap());
+        let mut hold = Vec::new();
+        for _ in 0..fill_mb / 64 {
+            hold.push(client.empty(64 << 20));
+        }
+        let _ = cubecl::future::block_on(client.sync());
+        println!("filled {} MiB", 64 * hold.len());
+        let coord = Coord::with_digits(65, 0, 1, 0).unwrap();
+        let gj = match WideJoin::new(
+            client,
+            WideCaps::for_base(65),
+            &coord,
+            Shape { f0: 4, k: 10 },
+        ) {
+            Ok(g) => g,
+            Err(e) => {
+                println!("WideJoin::new failed (loud): {e}");
+                return;
+            }
+        };
+        println!("WideJoin::new returned Ok");
+        let pip = 717_171_717u64;
+        let r = gj.rank_of(pip).and_then(|rank| wgroup(&gj, &rank, &[pip]));
+        drop(hold);
+        match r {
+            Ok(dc) => {
+                println!("group path returned Ok: {dc:?}");
+                assert_eq!(
+                    dc.survivors, 16_482_926,
+                    "an allocation failure returned a slice as searched"
+                );
+            }
+            Err(e) => println!("group path LOUD: {e}"),
+        }
+    }
+
+    /// On the wide path's field driver with the shared parent lists: a failed device allocation (`AUDIT_FILL_MB`
+    /// filled first, in process, after the join's own buffers) must not return the field's slices as searched.
+    /// The first `MIDOUT_SHARE_SLICES` (130) slices of base-65 field 77777 (`MIDOUT_485_T`) with the card filled,
+    /// then again after the fill is freed: an `Ok` under the fill must equal the clean run.
+    #[cfg(feature = "midout-box-tests")]
+    #[test]
+    #[ignore = "needs CUDA; fills the card's memory"]
+    #[cfg(feature = "cubecl-cuda")]
+    fn wide_field_oom_is_loud() {
+        let client = wcuda_client();
+        let fill_mb: u64 = std::env::var("AUDIT_FILL_MB").map_or(0, |x| x.parse().unwrap());
+        let tn: u128 = std::env::var("MIDOUT_485_T")
+            .ok()
+            .map_or(77_777, |s| s.parse().unwrap());
+        let nsl: usize = std::env::var("MIDOUT_SHARE_SLICES")
+            .ok()
+            .map_or(130, |s| s.parse().unwrap());
+        let cn = Coord::with_digits(65, 4, 8, 5).unwrap();
+        let sh = Shape::for_coord(&cn);
+        let (q, vs) = (cn.quantum(), cn.start() + tn * cn.quantum());
+        let gj = match WideJoin::new(client.clone(), WideCaps::for_base(65), &cn, sh) {
+            Ok(g) => g,
+            Err(e) => {
+                println!("WideJoin::new failed (loud): {e}");
+                return;
+            }
+        };
+        let mut hold = Vec::new();
+        for _ in 0..fill_mb / 64 {
+            hold.push(client.empty(64 << 20));
+        }
+        let _ = cubecl::future::block_on(client.sync());
+        println!(
+            "WideJoin::new returned Ok; then filled {} MiB",
+            64 * hold.len()
+        );
+        let opt = WideOptions {
+            group: 16,
+            cpu_check: false,
+            cpu_threads: 0,
+        };
+        let r = search_field_wide_groups(&gj, &cn, vs, q, opt, 0..nsl);
+        let built = gj.parent_sharing_last();
+        drop(hold);
+        let _ = cubecl::future::block_on(client.sync());
+        match r {
+            Ok((o, _)) => {
+                println!(
+                    "field path returned Ok under the fill ({} lists built): {o:?}",
+                    built.0
+                );
+                let (oc, _) = search_field_wide_groups(&gj, &cn, vs, q, opt, 0..nsl).unwrap();
+                assert_eq!(
+                    (o.survivors, o.checked, o.slices),
+                    (oc.survivors, oc.checked, oc.slices),
+                    "an allocation failure returned slices as searched"
+                );
+                println!("equal to the clean run after the fill was freed");
+            }
+            Err(e) => println!("field path LOUD: {e:#}"),
+        }
+    }
+
     /// On the wide path: a join with a timing stop is refused by `search_field_wide` before any work (base 40,
     /// shape (3, 6), 4 classes per batch: small enough for any device).
     #[test]

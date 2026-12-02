@@ -45,18 +45,19 @@
 //! - **(b) device, CI-sized** (`#[ignore]`, named `cubecl_midout_*`): one
 //!   base-64 slice's first batch against the CPU reference (with and without
 //!   shared parents), the check's rebuild of one class, every fault loud on
-//!   one slice, and a base-40 slice and its faults on the wide path. 4
+//!   one slice, and a base-40 slice and its faults on the wide path; 4
 //!   classes per batch (lavapipe's bindings are at most 128 MiB). CI's
 //!   lavapipe job runs them with both compilers: `cargo test --release
-//!   --features cubecl -p nice_common -- --ignored` (WGSL) and `--features
-//!   cubecl-spirv ... -- --ignored cubecl_` (SPIR-V). On a CUDA card:
-//!   `--features cubecl-cuda` and `MIDOUT_CUDA=1`.
-//! - **(c) card-only or long** (feature `midout-box-tests`, in no default or
-//!   umbrella set, so CI never builds them): whole slices and fields, both
-//!   coordinates against each other, the CUDA audits (key and group
-//!   independence) and the full coordinate partition. Their sizes come from
-//!   `MIDOUT_*` and `AUDIT_*` variables, each documented on its test; for
-//!   example `MIDOUT_CUDA=1 cargo test --release -p nice_common --features
+//!   --features cubecl -p nice_common -- --ignored` (WGSL) and
+//!   `--features cubecl-spirv ... -- --ignored cubecl_` (SPIR-V). On a CUDA
+//!   card: `--features cubecl-cuda` and `MIDOUT_CUDA=1`.
+//! - **(c) card-only or long** (feature `midout-box-tests`, in no default
+//!   or umbrella set; CI compiles them in `just lint` and never runs them):
+//!   whole slices and fields, both coordinates against each other, the CUDA
+//!   audits (sweep, key and group independence, out-of-memory) and the full
+//!   coordinate partition. Their sizes come from `MIDOUT_*` and `AUDIT_*`
+//!   variables, each documented on its test; for example `MIDOUT_CUDA=1
+//!   cargo test --release -p nice_common --features
 //!   cubecl-cuda,midout-box-tests --lib -- --ignored gpu_slices_equal_cpu`.
 
 /// The operator's notes for the middle-out tables: the rollout and each
