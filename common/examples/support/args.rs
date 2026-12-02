@@ -1,7 +1,7 @@
-//! The command-line reading of the middle-out examples (`midout_bench`):
-//! every option is declared with its help, `--help` prints the usage, and
-//! an unknown option, a missing value or a value that does not parse is
-//! refused with the option's name.
+//! The command-line reading shared by the middle-out examples
+//! (`midout_bench`, `midout_fields`): every option is declared with its
+//! help, `--help` prints the usage, and an unknown option, a missing value
+//! or a value that does not parse is refused with the option's name.
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -73,6 +73,7 @@ fn parse_from(
 
 impl Args {
     /// Whether a switch (or an option) was given.
+    #[allow(dead_code)] // midout_fields has no switch
     pub fn flag(&self, name: &str) -> bool {
         self.given.contains_key(name)
     }

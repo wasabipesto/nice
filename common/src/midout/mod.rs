@@ -15,9 +15,11 @@
 //!   /submit/midout`) with their types and statuses, and the guard every
 //!   other mode applies to a claim.
 //!
-//! The example of `nice_common` that goes with it: `midout_bench` (whole
+//! The examples of `nice_common` that go with it: `midout_bench` (whole
 //! base-64 fields on one device, in fs per admissible n), with the feature
-//! `midout-bench`. It prints its options with `--help`.
+//! `midout-bench`; `midout_fields` (a work list for the development server
+//! `scripts/midout_coordinator.py`, which serves the mode's two endpoints on
+//! one machine). Each prints its options with `--help`.
 //!
 //! A search of a field returns its nice numbers and two exact counters,
 //! `survivors` and `checked` ([`cpu::FieldOutcome`]); both are properties of

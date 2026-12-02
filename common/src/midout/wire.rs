@@ -1,6 +1,7 @@
 //! The wire of the middle-out mode: two endpoints of their own, beside
 //! `/claim/{detailed,niceonly}` and `/submit`. The API serves them
-//! (`api/src/midout.rs`, reading bodies with `validate`).
+//! (`api/src/midout.rs`, reading bodies with `validate`);
+//! `scripts/midout_coordinator.py` serves them for development.
 //! Every path, key and status the mode speaks is named here, and only here.
 //!
 //! - **Claim**: `GET /claim/midout` ([`CLAIM_PATH`]). `200` with a
