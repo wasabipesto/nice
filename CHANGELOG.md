@@ -5,6 +5,7 @@
 - Add the client mode `nice_client midout`, which searches base 64 in middle-out fields on a GPU (#NNN).
 - Add `GET /claim/midout` and `POST /submit/midout` to the API, and the database tables behind them (#NNN).
 - Make the scheduled jobs leave middle-out bases out of the per-base pass and count their progress and credit from those tables (#NNN).
+- Add `scripts/insert_midout_fields.rs`, which adds a base's middle-out fields and chunks (#NNN).
 - Stop the CPU nice-only search crashing at bases whose stride table is empty: those where no number can be nice, such as 43, and bases 4 and 5 ([#276](https://github.com/wasabipesto/nice/pull/276)).
 - Check in CI that the kernels' SPIR-V keeps every atomic operation their WGSL has, since CubeCL's SPIR-V compiler can drop a repeated atomic store ([#278](https://github.com/wasabipesto/nice/pull/278)).
 - Fail a nice-only field on the GPU stride path, instead of reporting it searched and empty, when the device did not run every kernel launch, as after a failed memory allocation on CUDA ([#270](https://github.com/wasabipesto/nice/pull/270)).

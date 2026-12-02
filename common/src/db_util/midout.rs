@@ -500,6 +500,194 @@ fn insert_midout_field_rows(
     })
 }
 
+/// How many progress chunks a middle-out base is divided into (fewer when
+/// it has fewer fields), as `generate_chunks` does for n-range bases.
+pub const MIDOUT_TARGET_CHUNKS: u128 = 100;
+
+/// A progress chunk of a middle-out base: `[v_start, v_end)` and its count
+/// of n.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidoutChunkPlan {
+    pub v_start: u128,
+    pub v_end: u128,
+    pub n_count: u128,
+}
+
+/// Every row of a middle-out base: its chunks, and one field of one quantum
+/// for every value of the coordinate's fixed digits, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidoutBasePlan {
+    pub chunks: Vec<MidoutChunkPlan>,
+    /// `(index into chunks, v_start, v_size)`.
+    pub fields: Vec<(usize, u128, u128)>,
+}
+
+/// The coordinate's own enumeration of its fields: quantum `t` is the field
+/// `[start + t·q, + q)` for every `t` below `b^(k1 − q0)`, grouped into at
+/// most [`MIDOUT_TARGET_CHUNKS`] chunks of consecutive fields.
+///
+/// Every field is checked: its fixed digits ([`Coord::field_digits`]) are
+/// exactly `t`, it holds at least one n ([`Coord::n_count`]), and the
+/// counts add up to the base's whole range.
+///
+/// # Errors
+/// A check that fails.
+pub fn plan_midout_base(coord: &crate::midout::coord::Coord) -> Result<MidoutBasePlan> {
+    let q = coord.quantum();
+    let nq = (coord.v_end() - coord.start()) / q;
+    let n_chunks = nq.min(MIDOUT_TARGET_CHUNKS);
+    let mut chunks = Vec::new();
+    let mut fields = Vec::new();
+    let mut total = 0u128;
+    for i in 0..n_chunks {
+        let (t0, t1) = (i * nq / n_chunks, (i + 1) * nq / n_chunks);
+        let mut chunk_n = 0u128;
+        for t in t0..t1 {
+            let v_start = coord.start() + t * q;
+            ensure!(
+                coord.field_digits(v_start, q)? == (t..t + 1),
+                "middle-out field {t} of base {} does not fix digits {t}",
+                coord.b()
+            );
+            let n = coord.n_count(v_start, q)?;
+            ensure!(
+                n > 0,
+                "middle-out field {t} of base {} holds no n",
+                coord.b()
+            );
+            chunk_n += n;
+            fields.push((chunks.len(), v_start, q));
+        }
+        let (v_start, v_end) = (coord.start() + t0 * q, coord.start() + t1 * q);
+        ensure!(
+            coord.n_count(v_start, v_end - v_start)? == chunk_n,
+            "middle-out chunk {i} of base {}: its count is not its fields'",
+            coord.b()
+        );
+        total += chunk_n;
+        chunks.push(MidoutChunkPlan {
+            v_start,
+            v_end,
+            n_count: chunk_n,
+        });
+    }
+    ensure!(
+        total == coord.end() - coord.start(),
+        "middle-out base {}: the fields hold {total} n, the range {}",
+        coord.b(),
+        coord.end() - coord.start()
+    );
+    Ok(MidoutBasePlan { chunks, fields })
+}
+
+/// What [`insert_midout_base_rows`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidoutBaseInserted {
+    pub chunks: usize,
+    pub fields: usize,
+}
+
+/// Write every row of a middle-out base under `coordinate` (an id
+/// `midout:K0,K1,Q0`), in one transaction: its `bases` row (the n range)
+/// and `midout_bases` row, its chunks, and its fields
+/// ([`plan_midout_base`], written by `insert_midout_field_rows`).
+///
+/// Refused, with nothing written: a base that has a `bases` row but is not
+/// a middle-out base; a middle-out base under another coordinate; a
+/// middle-out base with chunks and no fields; and, as overlaps, any field
+/// the base already has (so a second run).
+///
+/// # Errors
+/// As above, a coordinate that is not valid for the base, or the database.
+pub fn insert_midout_base_rows(
+    conn: &mut PgConnection,
+    base: u32,
+    coordinate: &str,
+) -> Result<MidoutBaseInserted> {
+    use conversions::*;
+    let (k0, k1, q0) = crate::midout::wire::parse_coordinate_id(coordinate)?;
+    let coord = crate::midout::coord::Coord::with_digits(base, k0, k1, q0)?;
+    ensure!(
+        crate::midout::wire::coordinate_id(k0, k1, q0) == coordinate,
+        "coordinate '{coordinate}' is not in its canonical form"
+    );
+    let base_i = u32_to_i32(base)?;
+    conn.transaction::<_, anyhow::Error, _>(|conn| {
+        let existing: Option<String> = midout_bases::table
+            .find(base_i)
+            .select(midout_bases::coordinate)
+            .for_update()
+            .first(conn)
+            .optional()?;
+        match existing {
+            Some(c) if c != coordinate => bail!(
+                "base {base} is a middle-out base under coordinate '{c}'; changing it to '{coordinate}' is refused"
+            ),
+            Some(_) => {
+                // Chunks left without their fields (a partial removal by
+                // hand) would be joined by a second set, and the base's
+                // progress would sum both.
+                #[derive(QueryableByName)]
+                struct Rows {
+                    #[diesel(sql_type = diesel::sql_types::BigInt)]
+                    chunks: i64,
+                    #[diesel(sql_type = diesel::sql_types::BigInt)]
+                    fields: i64,
+                }
+                let rows = diesel::sql_query(
+                    "SELECT (SELECT COUNT(*) FROM midout_chunks WHERE base_id = $1) AS chunks,
+                            (SELECT COUNT(*) FROM midout_fields WHERE base_id = $1) AS fields",
+                )
+                .bind::<Integer, _>(base_i)
+                .get_result::<Rows>(conn)?;
+                ensure!(
+                    rows.chunks == 0 || rows.fields > 0,
+                    "base {base} has {} middle-out chunks and no fields; delete its chunks (and its midout_bases and bases rows) before inserting it again",
+                    rows.chunks
+                );
+            }
+            None => {
+                #[derive(QueryableByName)]
+                struct Count {
+                    #[diesel(sql_type = diesel::sql_types::BigInt)]
+                    n: i64,
+                }
+                let has_base = diesel::sql_query("SELECT COUNT(*) AS n FROM bases WHERE id = $1")
+                    .bind::<Integer, _>(base_i)
+                    .get_result::<Count>(conn)?
+                    .n;
+                ensure!(
+                    has_base == 0,
+                    "base {base} already exists and is not a middle-out base"
+                );
+                crate::db_util::bases::insert_base(
+                    conn,
+                    base,
+                    crate::FieldSize::new(coord.start(), coord.end()),
+                )?;
+                insert_midout_base(conn, base, coordinate)?;
+            }
+        }
+        let plan = plan_midout_base(&coord)?;
+        let mut chunk_ids = Vec::with_capacity(plan.chunks.len());
+        for c in &plan.chunks {
+            chunk_ids.push(insert_midout_chunk(
+                conn, base, c.v_start, c.v_end, c.n_count,
+            )?);
+        }
+        let rows: Vec<(u32, u128, u128)> = plan
+            .fields
+            .iter()
+            .map(|&(i, s, z)| (chunk_ids[i], s, z))
+            .collect();
+        let fields = insert_midout_field_rows(conn, base, &rows)?;
+        Ok(MidoutBaseInserted {
+            chunks: chunk_ids.len(),
+            fields,
+        })
+    })
+}
+
 /// A middle-out field by id.
 pub fn get_midout_field_by_id(
     conn: &mut PgConnection,

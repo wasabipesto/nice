@@ -460,7 +460,7 @@ fn midout_pass_of_the_jobs_binary() {
         ),
         "{out}"
     );
-    let missing = "\nERROR: 1 middle-out fields are recorded as searched but their canon row is missing [18000]; reset them.\n";
+    let missing = "\nERROR: 1 middle-out fields are recorded as searched but their canon row is missing [18000]; reset them (see the operator notes).\n";
     assert!(out.contains(missing), "{out}");
     assert!(run_jobs(&url, false).contains(missing));
 

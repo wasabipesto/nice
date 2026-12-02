@@ -443,7 +443,7 @@ impl MidoutTotals {
                 .map(ToString::to_string)
                 .collect();
             format!(
-                "ERROR: {} middle-out fields are recorded as searched but their canon row is missing {}; reset them.",
+                "ERROR: {} middle-out fields are recorded as searched but their canon row is missing {}; reset them (see the operator notes).",
                 self.missing_canon_fields,
                 listed(self.missing_canon_fields, &ids, ", ")
             )
