@@ -34,6 +34,10 @@ cubecl-metal = ["cubecl", "cubecl/metal"]
 # build time via `hipconfig`, so it is NOT in the gpu umbrella; opt-in for
 # machines with ROCm installed.
 cubecl-hip = ["cubecl", "cubecl/hip"]
+# The middle-out join's benchmarks (`common/examples/midout_*bench.rs`): the
+# library's timing stops, part-field runs and host-made tops, which return
+# results that are not a whole, checked field. In no umbrella feature.
+midout-bench = ["cubecl"]
 # The middle-out join's card-only and long tests (tier (c) in the `midout`
 # module docs): whole fields, CUDA audits, hours of CPU. In no default or
 # umbrella feature set, so CI never builds them.
@@ -82,3 +86,7 @@ cc = { version = "1.2", optional = true }
 
 [dev-dependencies]
 test-log = "0.2.19"
+
+[[example]]
+name = "midout_bench"
+required-features = ["cubecl", "midout-bench"]

@@ -153,6 +153,32 @@ macro_rules! on_device {
     }};
 }
 
+/// A join with a timing stop set (the benches' bisection tool) is refused by `search_field` before any work, so a
+/// timed run can never pass for a searched field. (The library itself never reads `MIDOUT_STOP`; only the benches
+/// do.)
+#[test]
+#[ignore = "needs a GPU (lavapipe will do; MIDOUT_CUDA=1 for CUDA)"]
+fn cubecl_midout_timing_stop_is_refused() {
+    fn go<R: Runtime>(client: ComputeClient<R>) {
+        let mut gj = GpuJoin::new(client, Caps::b64(4)).unwrap();
+        assert_eq!(gj.stop, 6, "a new join has no timing stop");
+        gj.set_timing_stop(2);
+        let coord = Coord::for_base(64).unwrap();
+        let r = search_field(
+            &gj,
+            &coord,
+            coord.start() + 77_777 * coord.quantum(),
+            coord.quantum(),
+            GpuOptions::new(16, false),
+        );
+        match r {
+            Ok((o, _, _)) => panic!("timing stop 2: search_field returned Ok: {o:?}"),
+            Err(e) => println!("timing stop 2: search_field refused: {e}"),
+        }
+    }
+    on_device!(go);
+}
+
 /// Every fault that once went unseen fails loudly, on the slices `pips` with `classes` classes per batch:
 /// `F_SKIP_MAIN`, `F_SKIP_TOPS`, `F_DROP_PROBE`, `F_DROP_PARENT`, `F_EXP_SPLIT` and `F_SLAB_SPLIT` (entries lost
 /// from the expansion's plane scan or the main kernel's slab appends) through the accounts of the production group

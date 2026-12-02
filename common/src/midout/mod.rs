@@ -9,6 +9,10 @@
 //!   the oracle for a device path and for audits.
 //! - `gpu` (feature `cubecl`): the device path at base 64.
 //!
+//! The example of `nice_common` that goes with it: `midout_bench` (whole
+//! base-64 fields on one device, in fs per admissible n), with the feature
+//! `midout-bench`. It prints its options with `--help`.
+//!
 //! A search of a field returns its nice numbers and two exact counters,
 //! `survivors` and `checked` ([`cpu::FieldOutcome`]); both are properties of
 //! (shape, field).

@@ -122,7 +122,8 @@ use crate::join_check::{CheckShape, GATE_DIGITS};
 use anyhow::{Result, anyhow, bail, ensure};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::Instant;
 
 const M: u32 = 63;
@@ -2757,6 +2758,12 @@ pub struct GpuJoin<R: Runtime> {
     /// The sampled CPU check's slice in a field run, and its (survivors,
     /// checked) as that run counted them (`finish_group`).
     watch: Mutex<(Option<u64>, Option<(u64, u64)>)>,
+    /// Timing and bisection only ([`GpuJoin::set_timing_stop`], the bench's
+    /// `MIDOUT_STOP`): queue the stages up to this one (1 tops, 2 parents, 3
+    /// main kernel, 5 expansion, 6 all; 11–15: the first 1–5 device-top
+    /// kernels alone) and skip the accounts. 6 (everything) unless set;
+    /// [`search_field`] refuses to run with anything else.
+    stop: u32,
     /// fault-injection bits; 0 in production (only the audit tests set it).
     pub(crate) fault: u32,
     /// The kernels compiled with the split-plane fault emulation (`SPLIT_FAULTS`; a comptime value of `g2_kernel`,
@@ -2992,10 +2999,19 @@ impl<R: Runtime> GpuJoin<R> {
             watch: Mutex::new((None, None)),
             share8: true,
             anc: Mutex::new(AncLists::default()),
+            stop: 6,
             fault: 0,
             emul: false,
             client,
         })
+    }
+
+    /// Timing and bisection only (benches, feature `midout-bench`): queue the stages up to `stop` (see the
+    /// field) and skip every account. A join with a stop set can only be timed (`time_field`); [`search_field`]
+    /// refuses it.
+    #[cfg(any(test, feature = "midout-bench"))]
+    pub fn set_timing_stop(&mut self, stop: u32) {
+        self.stop = stop;
     }
 
     /// Share the parents' root pass across digit 8 inside a field: when a field's slices take at most
@@ -3106,6 +3122,11 @@ impl<R: Runtime> GpuJoin<R> {
         &self.roots
     }
 
+    /// Whether stage `k` is queued (`stop`).
+    fn upto(&self, k: u32) -> bool {
+        self.stop < 10 && self.stop >= k
+    }
+
     fn mk(&self, v: Vec<u32>) -> Handle {
         self.client.create(cubecl::bytes::Bytes::from_elems(v))
     }
@@ -3131,6 +3152,28 @@ impl<R: Runtime> GpuJoin<R> {
                 .map_err(|e| anyhow!("read: {e:?}"))?,
         )
         .to_vec())
+    }
+
+    /// Queue one slice (every batch) into the group's counters `cnt`;
+    /// returns its batches' tickets. Nothing waits for the device.
+    fn queue(&self, st: &SliceTops, cnt: &Handle, out: &mut Vec<Ticket>) -> Result<()> {
+        let (sb, acc) = self.queue_prep(st)?;
+        for bi in 0..self.batches.len() {
+            let mut t = self.queue_batch(st.pip, st.tmask.len(), &sb, bi, cnt, &acc, true, true);
+            if bi == 0 {
+                t.head = Some(SliceHead {
+                    pip: st.pip,
+                    acc: acc.clone(),
+                    l5n: None,
+                    host_tops: Some(st.tmask.len() as u32),
+                    full: true,
+                    h2n: self.roots.len() as u32,
+                });
+            }
+            out.push(t);
+        }
+        self.queue_done(&acc, cnt);
+        Ok(())
     }
 
     /// The slice's last kernel: its done word and the group's slice count.
@@ -3187,15 +3230,17 @@ impl<R: Runtime> GpuJoin<R> {
                 _ => {
                     // (valid parents, cubes done)
                     let h = self.mk(vec![0u32; 2]);
-                    unsafe {
-                        dtops::tops5_kernel::launch_unchecked::<R>(
-                            &self.client,
-                            CubeCount::Static(full / NT, 1, 1),
-                            CubeDim::new_1d(NT),
-                            ArrayArg::from_raw_parts(self.l5.clone(), full as usize),
-                            ArrayArg::from_raw_parts(h.clone(), 2),
-                            q,
-                        );
+                    if self.stop < 10 || self.stop - 10 >= 1 {
+                        unsafe {
+                            dtops::tops5_kernel::launch_unchecked::<R>(
+                                &self.client,
+                                CubeCount::Static(full / NT, 1, 1),
+                                CubeDim::new_1d(NT),
+                                ArrayArg::from_raw_parts(self.l5.clone(), full as usize),
+                                ArrayArg::from_raw_parts(h.clone(), 2),
+                                q,
+                            );
+                        }
                     }
                     *cur = Some((q, h.clone()));
                     h
@@ -3208,7 +3253,7 @@ impl<R: Runtime> GpuJoin<R> {
         let tmhih = self.client.empty(nt * 8);
         let cur = self.client.empty(4032 * 4);
         unsafe {
-            if self.fault & F_SKIP_TOPS == 0 {
+            if (self.stop < 10 || self.stop - 10 >= 1) && self.fault & F_SKIP_TOPS == 0 {
                 dtops::tops1_kernel::launch_unchecked::<R>(
                     c,
                     CubeCount::Static(TOPS_CUBES, 1, 1),
@@ -3225,59 +3270,70 @@ impl<R: Runtime> GpuJoin<R> {
                     a(&acc, ACC_WORDS),
                 );
             }
-            dtops::tscan_kernel::launch_unchecked::<R>(
-                c,
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(1024),
-                a(&segc, 4032),
-                a(&tsegh, 4032 * 2),
-                a(&cur, 4032),
-                a(&tstat, 3),
-                a(&l5n, 1),
-                a(&acc, ACC_WORDS),
-            );
-            dtops::tops2_kernel::launch_unchecked::<R>(
-                c,
-                CubeCount::Static(TOPS_CUBES, 1, 1),
-                CubeDim::new_1d(NT),
-                a(&self.tm, full as usize),
-                a(&self.thm, full as usize),
-                a(&self.tv, full as usize),
-                a(&cur, 4032),
-                a(&tmh, nt),
-                a(&thdh, nt),
-                a(&tmhih, nt),
-                a(&self.l5, full as usize),
-                a(&l5n, 1),
-                nt as u32,
-                a(&acc, ACC_WORDS),
-            );
-            dtops::tdigz2_kernel::launch_unchecked::<R>(
-                c,
-                CubeCount::Static((nt as u32).max(16128).div_ceil(NT), 1, 1),
-                CubeDim::new_1d(NT),
-                a(&tmh, nt),
-                a(&self.g_tdig, nt * 4),
-                a(&self.histh, 16128),
-                a(&self.lcnt, 1),
-                a(&tstat, 3),
-                nt as u32,
-                a(&acc, ACC_WORDS),
-            );
-            dtops::toprec2_kernel::launch_unchecked::<R>(
-                c,
-                CubeCount::Static((nt as u32).div_ceil(NT), 1, 1),
-                CubeDim::new_1d(NT),
-                a(&thdh, nt),
-                a(&self.top_rec, nt * 8),
-                a(&tstat, 3),
-                ((pip >> 6) as u32) ^ u32::from(self.fault & F_CHECK_N != 0),
-                nt as u32,
-                a(&acc, ACC_WORDS),
-            );
+            if self.stop < 10 || self.stop - 10 >= 2 {
+                dtops::tscan_kernel::launch_unchecked::<R>(
+                    c,
+                    CubeCount::Static(1, 1, 1),
+                    CubeDim::new_1d(1024),
+                    a(&segc, 4032),
+                    a(&tsegh, 4032 * 2),
+                    a(&cur, 4032),
+                    a(&tstat, 3),
+                    a(&l5n, 1),
+                    a(&acc, ACC_WORDS),
+                );
+            }
+            if self.stop < 10 || self.stop - 10 >= 3 {
+                dtops::tops2_kernel::launch_unchecked::<R>(
+                    c,
+                    CubeCount::Static(TOPS_CUBES, 1, 1),
+                    CubeDim::new_1d(NT),
+                    a(&self.tm, full as usize),
+                    a(&self.thm, full as usize),
+                    a(&self.tv, full as usize),
+                    a(&cur, 4032),
+                    a(&tmh, nt),
+                    a(&thdh, nt),
+                    a(&tmhih, nt),
+                    a(&self.l5, full as usize),
+                    a(&l5n, 1),
+                    nt as u32,
+                    a(&acc, ACC_WORDS),
+                );
+            }
+            if self.stop < 10 || self.stop - 10 >= 4 {
+                dtops::tdigz2_kernel::launch_unchecked::<R>(
+                    c,
+                    CubeCount::Static((nt as u32).max(16128).div_ceil(NT), 1, 1),
+                    CubeDim::new_1d(NT),
+                    a(&tmh, nt),
+                    a(&self.g_tdig, nt * 4),
+                    a(&self.histh, 16128),
+                    a(&self.lcnt, 1),
+                    a(&tstat, 3),
+                    nt as u32,
+                    a(&acc, ACC_WORDS),
+                );
+            }
+            if self.stop < 10 || self.stop - 10 >= 5 {
+                dtops::toprec2_kernel::launch_unchecked::<R>(
+                    c,
+                    CubeCount::Static((nt as u32).div_ceil(NT), 1, 1),
+                    CubeDim::new_1d(NT),
+                    a(&thdh, nt),
+                    a(&self.top_rec, nt * 8),
+                    a(&tstat, 3),
+                    ((pip >> 6) as u32) ^ u32::from(self.fault & F_CHECK_N != 0),
+                    nt as u32,
+                    a(&acc, ACC_WORDS),
+                );
+            }
         }
-        let src = if shared { self.anc_for(pip) } else { None };
-        let h2n = self.queue_parents(pip, rankh, &acc, src);
+        let mut h2n = self.roots.len() as u32;
+        if self.upto(2) {
+            let src = if shared { self.anc_for(pip) } else { None };
+            h2n = self.queue_parents(pip, rankh, &acc, src);
+        }
         DevPrep {
             sb: SliceBufs {
                 tmh,
@@ -3616,7 +3672,7 @@ impl<R: Runtime> GpuJoin<R> {
             let stat = self.mk(vec![0u32; STAT_WORDS]);
             let ns = self.nslab_cap as usize;
             unsafe {
-                if self.fault & F_SKIP_MAIN == 0 {
+                if self.upto(3) && self.fault & F_SKIP_MAIN == 0 {
                     kernels::g2_kernel::launch_unchecked::<R>(
                         c,
                         CubeCount::Static(*nj, 1, 1),
@@ -3646,32 +3702,34 @@ impl<R: Runtime> GpuJoin<R> {
                         self.emul,
                     );
                 }
-                post::expand_kernel::launch_unchecked::<R>(
-                    c,
-                    CubeCount::Static(EXPAND_CUBES, 1, 1),
-                    CubeDim::new_1d(NT),
-                    a(&self.out, ns * SLAB as usize),
-                    a(&slabn, 1),
-                    a(&self.slabcnt, ns),
-                    a(&self.clst, self.lcap as usize),
-                    a(&self.lcnt, 1),
-                    a(&sb.thdh, nt),
-                    a(&sb.tmhih, nt),
-                    a(&self.surv, 2 * self.scap as usize),
-                    a(&scount, 1),
-                    a(&stat, STAT_WORDS),
-                    self.ns_cap(),
-                    self.s_cap(),
-                    ((pip & 63) as u32) << 24,
-                    (pip >> 6) as u32,
-                    if field && self.fault & F_PF_FIELD != 0 {
-                        self.fault | F_PF_DROP
-                    } else {
-                        self.fault
-                    },
-                    self.oh64,
-                    self.emul,
-                );
+                if self.upto(5) {
+                    post::expand_kernel::launch_unchecked::<R>(
+                        c,
+                        CubeCount::Static(EXPAND_CUBES, 1, 1),
+                        CubeDim::new_1d(NT),
+                        a(&self.out, ns * SLAB as usize),
+                        a(&slabn, 1),
+                        a(&self.slabcnt, ns),
+                        a(&self.clst, self.lcap as usize),
+                        a(&self.lcnt, 1),
+                        a(&sb.thdh, nt),
+                        a(&sb.tmhih, nt),
+                        a(&self.surv, 2 * self.scap as usize),
+                        a(&scount, 1),
+                        a(&stat, STAT_WORDS),
+                        self.ns_cap(),
+                        self.s_cap(),
+                        ((pip & 63) as u32) << 24,
+                        (pip >> 6) as u32,
+                        if field && self.fault & F_PF_FIELD != 0 {
+                            self.fault | F_PF_DROP
+                        } else {
+                            self.fault
+                        },
+                        self.oh64,
+                        self.emul,
+                    );
+                }
             }
             if check {
                 self.queue_check(
@@ -3714,7 +3772,7 @@ impl<R: Runtime> GpuJoin<R> {
         cap: u32,
         mode: u32,
     ) {
-        if self.fault & F_SKIP_CHECK != 0 {
+        if !self.upto(6) || self.fault & F_SKIP_CHECK != 0 {
             return;
         }
         let a = |h: &Handle, n: usize| unsafe { ArrayArg::from_raw_parts(h.clone(), n) };
@@ -3747,6 +3805,9 @@ impl<R: Runtime> GpuJoin<R> {
     /// the slices queued.
     fn finish_group(&self, cnt: &Handle, tickets: &[Ticket]) -> Result<DevCounts> {
         cubecl::future::block_on(self.client.sync()).map_err(|e| anyhow!("sync: {e:?}"))?;
+        if self.stop != 6 {
+            return Ok(DevCounts::default());
+        }
         // every small buffer of the group in one read (in this order: cnt; per ticket scount, ran, stat, its
         // tstat, its slice's acc and l5n)
         let mut hs = vec![cnt.clone()];
@@ -4062,6 +4123,12 @@ impl<R: Runtime> GpuJoin<R> {
 pub struct GpuOptions {
     /// Slices per synchronisation.
     pub group: usize,
+    /// Host threads making tops (in parallel with the device), when the
+    /// tops are made on the host.
+    pub(crate) host_threads: usize,
+    /// Tops on the device (the only form outside the benches: the host-tops path has no tops accounts, and a
+    /// host of a few cores cannot keep up with a card).
+    pub(crate) device_tops: bool,
     /// The sampled CPU check: one random slice of the field recomputed by
     /// the CPU reference on a host thread while the card works; the field
     /// run's own survivors and checked for that slice must equal the CPU's,
@@ -4078,6 +4145,8 @@ impl GpuOptions {
     pub fn new(group: usize, cpu_check: bool) -> Self {
         Self {
             group,
+            host_threads: 1,
+            device_tops: true,
             cpu_check,
             cpu_threads: 0,
         }
@@ -4088,6 +4157,19 @@ impl GpuOptions {
     pub fn with_cpu_threads(self, threads: usize) -> Self {
         Self {
             cpu_threads: threads,
+            ..self
+        }
+    }
+
+    /// **Benches only** (feature `midout-bench`): the slices' tops made on `threads` host threads instead of on
+    /// the device. This path has no tops accounts (a dropped top is not seen by any count); it is kept to time
+    /// the device's tops against.
+    #[cfg(feature = "midout-bench")]
+    #[must_use]
+    pub fn with_host_tops(self, threads: usize) -> Self {
+        Self {
+            host_threads: threads,
+            device_tops: false,
             ..self
         }
     }
@@ -4278,8 +4360,8 @@ pub(crate) fn sample_compare<R: Runtime>(
 /// with timings.
 ///
 /// # Errors
-/// A field that is not whole quanta of base 64, any failed account, or a
-/// sampled check that differs.
+/// A field that is not whole quanta of base 64, a join with a timing stop
+/// set, any failed account, or a sampled check that differs.
 pub fn search_field<R: Runtime>(
     gj: &GpuJoin<R>,
     coord: &Coord,
@@ -4287,6 +4369,11 @@ pub fn search_field<R: Runtime>(
     v_size: u128,
     opt: GpuOptions,
 ) -> Result<(FieldOutcome, DevCounts, FieldTiming)> {
+    ensure!(
+        gj.stop == 6,
+        "middle-out: a timing stop ({}) is set: this join only times stages",
+        gj.stop
+    );
     field_run(gj, coord, v_start, v_size, opt, None, None)
 }
 
@@ -4308,9 +4395,90 @@ pub(crate) fn search_field_groups<R: Runtime>(
     opt: GpuOptions,
     sel: std::ops::Range<usize>,
 ) -> Result<(FieldOutcome, GroupCounts)> {
+    ensure!(gj.stop == 6, "middle-out: a timing stop is set");
     let mut rec = Vec::new();
     let (o, _, _) = field_run(gj, coord, v_start, v_size, opt, Some(sel), Some(&mut rec))?;
     Ok((o, rec))
+}
+
+/// **Part of a field** (benches, feature `midout-bench`): [`search_field`] on the field's first `max_slices` slices
+/// only (dry runs on a software device: a field is 4,096 slices). The outcome and the counts cover those slices
+/// only, so the result is not a field's and must never be submitted; the sampled check draws among them.
+///
+/// # Errors
+/// As [`search_field`].
+#[cfg(feature = "midout-bench")]
+pub fn search_field_part<R: Runtime>(
+    gj: &GpuJoin<R>,
+    coord: &Coord,
+    v_start: u128,
+    v_size: u128,
+    opt: GpuOptions,
+    max_slices: usize,
+) -> Result<(FieldOutcome, DevCounts, FieldTiming)> {
+    ensure!(
+        gj.stop == 6,
+        "middle-out: a timing stop ({}) is set: this join only times stages",
+        gj.stop
+    );
+    field_run(
+        gj,
+        coord,
+        v_start,
+        v_size,
+        opt,
+        Some(0..max_slices.max(1)),
+        None,
+    )
+}
+
+/// **Timing only** (benches, feature `midout-bench`): [`time_field`] on the field's first `max_slices` slices only.
+///
+/// # Errors
+/// As [`time_field`].
+#[cfg(feature = "midout-bench")]
+pub fn time_field_part<R: Runtime>(
+    gj: &GpuJoin<R>,
+    coord: &Coord,
+    v_start: u128,
+    v_size: u128,
+    opt: GpuOptions,
+    max_slices: usize,
+) -> Result<FieldTiming> {
+    let opt = GpuOptions {
+        cpu_check: false,
+        ..opt
+    };
+    Ok(field_run(
+        gj,
+        coord,
+        v_start,
+        v_size,
+        opt,
+        Some(0..max_slices.max(1)),
+        None,
+    )?
+    .2)
+}
+
+/// **Timing only** (benches, feature `midout-bench`): time a field with the join's timing stop: the stages up to
+/// the stop are queued, no account is checked and no result is returned.
+///
+/// # Errors
+/// A field that is not whole quanta of base 64, or a device error.
+#[cfg(feature = "midout-bench")]
+pub fn time_field<R: Runtime>(
+    gj: &GpuJoin<R>,
+    coord: &Coord,
+    v_start: u128,
+    v_size: u128,
+    opt: GpuOptions,
+) -> Result<FieldTiming> {
+    let opt = GpuOptions {
+        cpu_check: false,
+        ..opt
+    };
+    Ok(field_run(gj, coord, v_start, v_size, opt, None, None)?.2)
 }
 
 fn field_run<R: Runtime>(
@@ -4378,44 +4546,96 @@ fn field_run<R: Runtime>(
         None
     };
     let mut total = DevCounts::default();
+    let mut host_wait = 0f64;
     let mut sync_s = 0f64;
     // the key from the field's first slice on the host (it only orders the parents: any key is exact)
     let rank = slice_tops(pips[0], gj.roots()).rank;
-    // the parents' shared depth-8 lists, when the field's slices repeat their digits 4-7
-    gj.anc.lock().expect("anc").keys.clear();
-    if gj.share8 {
-        let mut keys: Vec<u32> = Vec::new();
-        for &p in &pips {
-            let k = (p & 0xFF_FFFF) as u32;
-            if !keys.contains(&k) {
-                keys.push(k);
-                if keys.len() > ANC_LISTS {
-                    break;
+    if opt.device_tops {
+        // the parents' shared depth-8 lists, when the field's slices repeat their digits 4-7
+        gj.anc.lock().expect("anc").keys.clear();
+        if gj.share8 && gj.upto(2) {
+            let mut keys: Vec<u32> = Vec::new();
+            for &p in &pips {
+                let k = (p & 0xFF_FFFF) as u32;
+                if !keys.contains(&k) {
+                    keys.push(k);
+                    if keys.len() > ANC_LISTS {
+                        break;
+                    }
                 }
             }
+            if keys.len() <= ANC_LISTS && keys.len() < pips.len() {
+                gj.build_anc(&keys)?;
+            }
         }
-        if keys.len() <= ANC_LISTS && keys.len() < pips.len() {
-            gj.build_anc(&keys)?;
+        host_wait = t0.elapsed().as_secs_f64();
+        let rankh = gj.mk(rank.to_vec());
+        let mut done = 0usize;
+        while done < pips.len() {
+            let cnt = gj.mk(gj.group_counters());
+            let mut tk = Vec::new();
+            let k0 = done;
+            while done < pips.len() && done - k0 < opt.group {
+                gj.queue_dev(pips[done], &rankh, &cnt, &mut tk);
+                done += 1;
+            }
+            let tsync = Instant::now();
+            let g = gj.finish_group(&cnt, &tk)?;
+            sync_s += tsync.elapsed().as_secs_f64();
+            total.add(&g);
+            if let Some(r) = rec.as_mut() {
+                r.push((pips[k0..done].to_vec(), g));
+            }
         }
-    }
-    let host_wait = t0.elapsed().as_secs_f64();
-    let rankh = gj.mk(rank.to_vec());
-    let mut done = 0usize;
-    while done < pips.len() {
-        let cnt = gj.mk(gj.group_counters());
-        let mut tk = Vec::new();
-        let k0 = done;
-        while done < pips.len() && done - k0 < opt.group {
-            gj.queue_dev(pips[done], &rankh, &cnt, &mut tk);
-            done += 1;
-        }
-        let tsync = Instant::now();
-        let g = gj.finish_group(&cnt, &tk)?;
-        sync_s += tsync.elapsed().as_secs_f64();
-        total.add(&g);
-        if let Some(r) = rec.as_mut() {
-            r.push((pips[k0..done].to_vec(), g));
-        }
+    } else {
+        let next = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::sync_channel::<SliceTops>(2 * opt.host_threads.max(1) + opt.group);
+        let roots = gj.roots();
+        let res: Result<()> = std::thread::scope(|s| {
+            let rx = rx;
+            for _ in 0..opt.host_threads.max(1) {
+                let tx = tx.clone();
+                let (next, pips) = (&next, &pips);
+                s.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= pips.len() {
+                            break;
+                        }
+                        if tx.send(slice_tops(pips[i], roots)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            let mut done = 0usize;
+            while done < pips.len() {
+                let cnt = gj.mk(vec![0u32; NCNT]);
+                let mut tk = Vec::new();
+                let mut g = DevCounts::default();
+                let mut k = 0;
+                while k < opt.group && done < pips.len() {
+                    let tw = Instant::now();
+                    let st = rx
+                        .recv()
+                        .map_err(|_| anyhow!("middle-out: top workers ended early"))?;
+                    host_wait += tw.elapsed().as_secs_f64();
+                    g.tops += st.tmask.len() as u64;
+                    g.tested += st.tested;
+                    gj.queue(&st, &cnt, &mut tk)?;
+                    k += 1;
+                    done += 1;
+                }
+                let tsync = Instant::now();
+                let dc = gj.finish_group(&cnt, &tk)?;
+                sync_s += tsync.elapsed().as_secs_f64();
+                g.add(&dc);
+                total.add(&g);
+            }
+            Ok(())
+        });
+        res?;
     }
     let field_s = t0.elapsed().as_secs_f64();
     gj.anc.lock().expect("anc").keys.clear();
@@ -4441,7 +4661,7 @@ fn field_run<R: Runtime>(
         );
     }
     // the slices the device reports done (each slice's last kernel), against the field's
-    if total.slices != pips.len() as u64 {
+    if gj.stop == 6 && total.slices != pips.len() as u64 {
         bail!("middle-out: {} of {} slices", total.slices, pips.len());
     }
     let (mut cpu_s, mut cpu_wait, mut sample_s, mut sampled) = (0f64, 0f64, 0f64, None);
@@ -4629,7 +4849,7 @@ mod tests {
             ($client:expr) => {{
                 let mut gj = GpuJoin::new($client, Caps::b64(classes)).unwrap();
                 gj.set_parent_sharing(false);
-                let opt1 = GpuOptions { group: 1, cpu_check: false, cpu_threads: 0 };
+                let opt1 = GpuOptions { group: 1, host_threads: 1, device_tops: true, cpu_check: false, cpu_threads: 0 };
                 let opt16 = GpuOptions { group: 16, ..opt1 };
                 let (o0, r0) = search_field_groups(&gj, &cn, vs, q, opt1, 0..nsl).unwrap();
                 gj.set_parent_sharing(true);
@@ -4718,7 +4938,7 @@ mod tests {
         macro_rules! go {
             ($client:expr) => {{
                 let mut gj = GpuJoin::new($client, Caps::b64(63)).unwrap();
-                let opt = GpuOptions { group: nsl, cpu_check: false, cpu_threads: 0 };
+                let opt = GpuOptions { group: nsl, host_threads: 1, device_tops: true, cpu_check: false, cpu_threads: 0 };
                 let (o0, r0) = search_field_groups(&gj, &cn, vs, q, opt, 0..nsl).unwrap();
                 assert_eq!(r0.len(), 1);
                 let c0 = r0[0].1;
@@ -4797,7 +5017,7 @@ mod tests {
         macro_rules! go {
             ($client:expr) => {{
                 let gj = GpuJoin::new($client, Caps::b64(63)).unwrap();
-                let opt128 = GpuOptions { group: 128, cpu_check: false, cpu_threads: 0 };
+                let opt128 = GpuOptions { group: 128, host_threads: 1, device_tops: true, cpu_check: false, cpu_threads: 0 };
                 let opt1 = GpuOptions { group: 1, ..opt128 };
                 let tw = Instant::now();
                 let (o128, r128) = search_field_groups(&gj, &cn, vs, q, opt128, sel.clone()).unwrap();
@@ -4879,7 +5099,7 @@ mod tests {
             ($client:expr) => {{
                 let mut gj = GpuJoin::new($client, Caps::b64(63)).unwrap();
                 gj.set_split_emulation(true);
-                let off = GpuOptions { group: nsl, cpu_check: false, cpu_threads: 0 };
+                let off = GpuOptions { group: nsl, host_threads: 1, device_tops: true, cpu_check: false, cpu_threads: 0 };
                 let (o0, _) = search_field_groups(&gj, &cn, vs, q, off, 0..nsl).unwrap();
                 println!("clean ({nsl} slices of field {tn}, emulation build): survivors {} checked {}", o0.survivors, o0.checked);
                 let on = GpuOptions { cpu_check: true, ..off };
@@ -4939,6 +5159,8 @@ mod tests {
                 let mut gj = GpuJoin::new($client, Caps::b64(63)).unwrap();
                 let opt = GpuOptions {
                     group: nsl,
+                    host_threads: 1,
+                    device_tops: true,
                     cpu_check: true,
                     cpu_threads: 0,
                 };
@@ -5001,6 +5223,8 @@ mod tests {
                 let mut gj = GpuJoin::new($client.clone(), Caps::b64(63)).unwrap();
                 let opt = GpuOptions {
                     group: nsl,
+                    host_threads: 1,
+                    device_tops: true,
                     cpu_check: true,
                     cpu_threads: 0,
                 };
@@ -5081,7 +5305,7 @@ mod tests {
         macro_rules! go {
             ($client:expr) => {{
                 let gj = GpuJoin::new($client, Caps::b64(classes)).unwrap();
-                let opt1 = GpuOptions { group: 1, cpu_check: false, cpu_threads: 0 };
+                let opt1 = GpuOptions { group: 1, host_threads: 1, device_tops: true, cpu_check: false, cpu_threads: 0 };
                 // the new field, slice by slice (all of it, or the slices of the listed digit-8 values)
                 let mut newc: HashMap<u64, DevCounts> = HashMap::new();
                 let (mut ns, mut nc) = (0u64, 0u64);
@@ -5132,7 +5356,7 @@ mod tests {
                 assert_eq!((os, oc), (ns, nc));
                 println!("slice by slice: {} slices equal (kept equal on {kept_eq}: kept depends on the field's key)", newc.len());
                 if whole {
-                    let opt = GpuOptions { group: 16, cpu_check: true, cpu_threads: 0 };
+                    let opt = GpuOptions { group: 16, host_threads: 1, device_tops: true, cpu_check: true, cpu_threads: 0 };
                     let (o, dc, tm) = search_field(&gj, &cn, cn.start() + tn * q, q, opt).unwrap();
                     println!(
                         "the production path: survivors {}, checked {}, slices {}, nice {:?}, sampled slice {:?} equal ({:.1} s)",
