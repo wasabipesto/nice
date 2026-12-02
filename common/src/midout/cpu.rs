@@ -1,7 +1,8 @@
 //! The CPU reference of the middle-out join: exact, generic over the base
 //! (3–128) and the mask word, and slow. It is the definition that a faster
-//! search of a field (a device path) must reproduce number for number and
-//! count for count; it is not a client route.
+//! search of a field (the device paths, `gpu` and `gpu_wide`) must
+//! reproduce number for number and count for count; it is not a client
+//! route.
 //!
 //! Its tests compare it with brute force on every field of eleven small
 //! bases (nine of them with survivors): the survivors, the numbers the full

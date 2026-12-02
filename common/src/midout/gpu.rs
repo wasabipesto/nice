@@ -143,7 +143,7 @@ pub const PMAX: u32 = 576;
 /// at least 2^100 > 64^16 and n³ by at least 3·2^174 > 64^29; only digits
 /// 17–25 of n² (9) and 30–37 of n³ (8) can agree at both ends. Every slice
 /// seen has a 17-digit top, so the margin is 0 and none is needed. This
-/// does not hold for other bases.
+/// does not hold for other bases (the wide path must redo it).
 pub const MAXPOP: u32 = 17;
 /// Records per plane-private output slab.
 const SLAB: u32 = 256;
