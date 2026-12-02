@@ -21,7 +21,8 @@
 //!   other mode applies to a claim.
 //!
 //! The examples of `nice_common` that go with it: `midout_bench` (whole
-//! base-64 fields on one device, in fs per admissible n), with the feature
+//! base-64 fields on one device, in fs per admissible n) and
+//! `midout_wide_bench` (the wide path, bases 64–70), both with the feature
 //! `midout-bench`; `midout_fields` (a work list for the development server
 //! `scripts/midout_coordinator.py`, which serves the mode's two endpoints on
 //! one machine). Each prints its options with `--help`.

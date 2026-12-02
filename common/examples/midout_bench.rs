@@ -3,7 +3,8 @@
 //! tops, preparation, main kernel, survivor expansion and production's full
 //! check on the device, every account checked, and by default the sampled
 //! CPU check of one random slice per field). Local only: no API, no claims,
-//! no submissions.
+//! no submissions. For bases 65-70 (the wide path) see `midout_wide_bench`;
+//! for a work list for the development server, `midout_fields`.
 //!
 //! Run it (release, feature `midout-bench`; add `cubecl-cuda` and `--cuda`
 //! for the CUDA runtime, or `cubecl-spirv` for Vulkan's SPIR-V compiler):

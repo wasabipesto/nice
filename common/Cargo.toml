@@ -93,3 +93,7 @@ test-log = "0.2.19"
 [[example]]
 name = "midout_bench"
 required-features = ["cubecl", "midout-bench"]
+
+[[example]]
+name = "midout_wide_bench"
+required-features = ["cubecl", "midout-bench"]

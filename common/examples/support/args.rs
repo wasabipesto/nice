@@ -1,7 +1,8 @@
 //! The command-line reading shared by the middle-out examples
-//! (`midout_bench`, `midout_fields`): every option is declared with its
-//! help, `--help` prints the usage, and an unknown option, a missing value
-//! or a value that does not parse is refused with the option's name.
+//! (`midout_bench`, `midout_wide_bench`, `midout_fields`): every option is
+//! declared with its help, `--help` prints the usage, and an unknown option,
+//! a missing value or a value that does not parse is refused with the
+//! option's name.
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
