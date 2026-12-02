@@ -1,5 +1,6 @@
 //! The middle-out join: a nice-only search whose work unit is a range of a
-//! per-base coordinate instead of a range of n. The API stores its fields
+//! per-base coordinate instead of a range of n. The client's `midout` mode
+//! (`nice_client midout`) searches it; the API stores its fields
 //! (`db_util::midout`) and reads submissions with [`validate`].
 //!
 //! - [`coord`]: the work unit. A field is `(base, v_start, v_size)` of a
@@ -9,6 +10,8 @@
 //! - [`cpu`]: the join's exact CPU reference (any base 3–128, generic masks),
 //!   the oracle for a device path and for audits.
 //! - `gpu` (feature `cubecl`): the device path at base 64.
+//! - `route` (feature `cubecl`): one entry point for the client's mode (the
+//!   path per base, telemetry).
 //! - [`validate`]: the server's reading of a submission: the body, and its
 //!   checks against the claim's field that need no database.
 //! - [`wire`]: the mode's endpoints (`GET /claim/midout`, `POST
@@ -31,7 +34,11 @@
 //!   (bijection, padding, the digits a field fixes), the CPU reference
 //!   against brute force on small bases, the top certificate, the wire, a
 //!   sampled coordinate partition. They run in every `cargo test` (the device
-//!   module's ones with `--features cubecl`).
+//!   module's ones with `--features cubecl`). The client's `midout_route`
+//!   tests belong here too: the mode's options, and its loop driven with the
+//!   CPU reference on bases 10 and 20 against the development server on
+//!   127.0.0.1 (they need `python3`, and say so when they skip for want of
+//!   it).
 //! - **(b) device, CI-sized** (`#[ignore]`, named `cubecl_midout_*`): one
 //!   base-64 slice's first batch against the CPU reference (its device tops
 //!   against the host's; with and without shared parents), the check's
@@ -56,6 +63,8 @@ pub mod cpu;
 #[cfg(feature = "cubecl")]
 pub mod gpu;
 pub mod mask;
+#[cfg(feature = "cubecl")]
+pub mod route;
 pub mod validate;
 pub mod wire;
 

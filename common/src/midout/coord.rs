@@ -111,6 +111,10 @@ pub fn coord_digits(b: u32) -> Option<(u32, u32, u32)> {
     }
 }
 
+/// The bases a client build searches middle-out: those with a device path.
+/// A field of any other base stops each client that draws it.
+pub const CLIENT_BASES: [u32; 1] = [64];
+
 /// `K9`, the coordinate `(4, 9, 6)` (a field fixes digits 6–8): the
 /// default at bases 68–70 and also known at bases 64 and 65.
 const K9: (u32, u32, u32) = (4, 9, 6);

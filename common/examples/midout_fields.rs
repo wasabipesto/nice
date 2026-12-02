@@ -8,6 +8,7 @@
 //! ```text
 //! cargo run --release -p nice_common --example midout_fields -- --base 64 --spread 16 > work.json
 //! python3 scripts/midout_coordinator.py --worklist work.json --state STATE --port 8470
+//! nice_client midout --api-base http://127.0.0.1:8470 --repeat
 //! ```
 
 #[path = "support/args.rs"]

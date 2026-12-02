@@ -2794,7 +2794,7 @@ pub(crate) const F_POP12: u32 = 64;
 pub(crate) const F_SLAB_CAP: u32 = 128;
 pub(crate) const F_SCAP: u32 = 256;
 pub(crate) const F_SKIP_CHECK: u32 = 512;
-#[allow(dead_code)] // set by tests only (some by number, `AUDIT_FAULTS`)
+#[allow(dead_code)] // set by tests (some by number, `AUDIT_FAULTS`) and the `midout-fault` build
 pub(crate) const F_PF_DROP: u32 = 1024;
 #[allow(dead_code)] // set by tests only (some by number, `AUDIT_FAULTS`)
 pub(crate) const F_SLABCNT: u32 = 2048;
@@ -2863,7 +2863,7 @@ impl<R: Runtime> GpuJoin<R> {
     /// Set the fault bits; `F_PMAX300` also rebuilds the job table with the second instance at 300. A split fault
     /// (`SPLIT_FAULTS`) needs the kernels built with its emulation ([`GpuJoin::set_split_emulation`]); without it
     /// the fault would not be injected, so this panics.
-    #[allow(dead_code)] // tests only
+    #[allow(dead_code)] // tests and the `midout-fault` build
     pub(crate) fn set_fault(&mut self, f: u32) {
         assert!(
             f & SPLIT_FAULTS == 0 || self.emul,

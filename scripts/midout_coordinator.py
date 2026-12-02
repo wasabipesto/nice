@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A development server for the midout mode: standard library only, 127.0.0.1 only.
+"""A development server for the midout mode (`nice_client midout`): standard library only, 127.0.0.1 only.
 
 A DEVELOPMENT TOOL, not the API: it serves the API's two middle-out endpoints (common/src/midout/wire.rs names
 them), from a work list and a state directory instead of a database, so that the

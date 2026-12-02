@@ -34,6 +34,9 @@ cubecl-metal = ["cubecl", "cubecl/metal"]
 # build time via `hipconfig`, so it is NOT in the gpu umbrella; opt-in for
 # machines with ROCm installed.
 cubecl-hip = ["cubecl", "cubecl/hip"]
+# Test switch of the client's midout mode (development): lets the mode
+# inject the library's fault bits. Never in a release build.
+midout-fault = ["cubecl"]
 # The middle-out join's benchmarks (`common/examples/midout_*bench.rs`): the
 # library's timing stops, part-field runs and host-made tops, which return
 # results that are not a whole, checked field. In no umbrella feature.

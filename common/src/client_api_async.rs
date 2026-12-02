@@ -1,7 +1,7 @@
 //! Asynchronous client-server connection utilities with proper error handling.
 
 use crate::{DataToClient, DataToServer, SearchMode, ValidationData};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use log::warn;
 use std::time::Duration;
 
@@ -119,14 +119,23 @@ pub async fn get_field_from_server_async(
     retry_request_async(
         || async { client.get(&url).send().await },
         |response| async move {
-            response
-                .json::<DataToClient>()
+            let body = response
+                .bytes()
                 .await
-                .context("Failed to deserialize server response")
+                .context("Failed to read server response")?;
+            field_of_claim_body(&body)
         },
         max_retries,
     )
     .await
+}
+
+/// The field of an ordinary claim's answer (both modes). A field of a
+/// coordinate space (the middle-out route's) is not a range of n: no route
+/// that claims here may search it, so it is refused.
+fn field_of_claim_body(body: &[u8]) -> Result<DataToClient> {
+    crate::midout::wire::refuse_coordinate_space(body)?;
+    serde_json::from_slice::<DataToClient>(body).context("Failed to deserialize server response")
 }
 
 /// Async version: Submit field results to the server. Returns an error if there is a problem.
@@ -193,4 +202,138 @@ pub async fn get_validation_data_from_server_async(
         max_retries,
     )
     .await
+}
+
+/// How long a middle-out submission keeps being retried (5xx, network
+/// errors, a reply lost mid-body) after its first attempt: the claim's
+/// lifetime on the server. A submission is idempotent (a retry of one the
+/// server recorded comes back `already_recorded`) and carries a searched
+/// field, so it is retried far longer than a claim.
+pub const MIDOUT_SUBMIT_RETRY: Duration = Duration::from_secs(3600);
+
+/// The retries of the two middle-out calls: `request` is sent again on a
+/// network error, a 5xx, or a body that cannot be read (a reply lost
+/// mid-body), waiting 1, 2, 4, ... s (at most 256 s between attempts),
+/// while fewer than `max_retries` attempts were made or `budget` has not
+/// passed since the first. Anything else goes to `answer(status, body)`.
+async fn retry_midout<F, Fut, T>(
+    what: &str,
+    request: F,
+    answer: impl Fn(u16, &[u8]) -> Result<T>,
+    max_retries: u32,
+    budget: Duration,
+) -> Result<T>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+{
+    let t0 = std::time::Instant::now();
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        let why = match request().await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                match response.bytes().await {
+                    Ok(_) if (500..600).contains(&status) => format!("server error {status}"),
+                    Ok(body) => return answer(status, &body),
+                    Err(e) => format!("the reply (status {status}) was lost mid-body: {e}"),
+                }
+            }
+            Err(e) if is_retryable_error(&e) => {
+                format!("network error ({}): {e}", error_type_str(&e))
+            }
+            Err(e) => bail!(
+                "middle-out: {what}: network error ({}): {e}",
+                error_type_str(&e)
+            ),
+        };
+        if attempts >= max_retries && t0.elapsed() >= budget {
+            bail!(
+                "middle-out: {what}: {why}, after {attempts} attempts in {:.0} s",
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        let wait = Duration::from_secs(2_u64.pow(attempts.saturating_sub(1).min(8)));
+        warn!(
+            "middle-out: {what}: {why}; retrying in {} s (attempt {attempts})",
+            wait.as_secs()
+        );
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Claim a middle-out field (`GET /claim/midout`, `midout::wire`): the
+/// claim, or [`ClaimAnswer::Empty`](crate::midout::wire::ClaimAnswer) when
+/// nothing is claimable. Retries 5xx, network errors and a reply lost
+/// mid-body, `max_retries` attempts in all.
+///
+/// # Errors
+/// After all retries; a 404 (the server offers no middle-out fields); any
+/// other refusal; a body that is not a claim.
+pub async fn claim_midout_async(
+    client: &reqwest::Client,
+    api_base: &str,
+    max_retries: u32,
+) -> Result<crate::midout::wire::ClaimAnswer> {
+    use crate::midout::wire;
+    let url = format!("{}{}", api_base.trim_end_matches('/'), wire::CLAIM_PATH);
+    retry_midout(
+        "the claim",
+        || client.get(&url).send(),
+        wire::claim_answer,
+        max_retries,
+        Duration::ZERO,
+    )
+    .await
+}
+
+/// Submit a middle-out field (`POST /submit/midout`, `midout::wire`): the
+/// server's reply (`already_recorded` included). Retries 5xx, network errors
+/// and a reply lost mid-body with the same body, so a reply lost after the
+/// server recorded it comes back `already_recorded`: at least `max_retries`
+/// attempts, and until `budget` ([`MIDOUT_SUBMIT_RETRY`] in the client) has
+/// passed.
+///
+/// # Errors
+/// After all retries; any refusal (409 and 422 included, with the server's
+/// message); a reply that does not read.
+pub async fn submit_midout_async(
+    client: &reqwest::Client,
+    api_base: &str,
+    submission: &crate::midout::wire::Submission,
+    max_retries: u32,
+    budget: Duration,
+) -> Result<crate::midout::wire::Reply> {
+    use crate::midout::wire;
+    let url = format!("{}{}", api_base.trim_end_matches('/'), wire::SUBMIT_PATH);
+    let claim_id = submission.claim_id;
+    retry_midout(
+        &format!("submission of claim {claim_id}"),
+        || client.post(&url).json(submission).send(),
+        |status, body| wire::submit_answer(status, body, claim_id),
+        max_retries,
+        budget,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ordinary claim (every route but the middle-out one; both modes read
+    /// the answer with [`field_of_claim_body`]) refuses a field marked as a
+    /// coordinate space, and still takes a plain one. No socket is needed: the
+    /// refusal is in how the answer is read, not in the request.
+    #[test]
+    fn ordinary_claims_refuse_a_coordinate_field() {
+        let marked = br#"{"claim_id":7,"base":64,"range_start":37778931862957161709568,"range_end":37779075978145237565440,"range_size":144115188075855872,"coordinate":"midout"}"#;
+        let e = field_of_claim_body(marked).expect_err("a coordinate field must be refused");
+        assert!(e.to_string().contains("coordinate"), "{e}");
+        let plain =
+            br#"{"claim_id":8,"base":40,"range_start":100,"range_end":200,"range_size":100}"#;
+        let d = field_of_claim_body(plain).unwrap();
+        assert_eq!((d.claim_id, d.base, d.range_size), (8, 40, 100));
+    }
 }
