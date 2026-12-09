@@ -69,6 +69,11 @@
                     completion: get(
                         "/chunks?select=id,base_id,range_start,range_end,range_size,minimum_cl&base_id=gte.35&order=id.asc",
                     ),
+                    // Bases searched middle-out keep their progress here, in
+                    // chunks of the coordinate v rather than of n.
+                    midoutCompletion: get(
+                        "/midout_chunks?select=id,base_id,range_start,range_end,range_size,minimum_cl&order=id.asc",
+                    ),
                     rate: get("/cache_search_rate_daily?order=date.asc"),
                     leaderboard: get(
                         "/cache_search_leaderboard?order=total_range.desc",
@@ -509,21 +514,28 @@
             }
 
             // ── Chunk Completion (base 35+) ──────────────────────────────────────
-            function buildCompletionChart(completionChunks) {
+            // A middle-out chunk's minimum_cl is 1 when every field in it was
+            // searched once and 2 when searched twice (no detailed level).
+            function buildCompletionChart([completionChunks, midoutChunks]) {
+                const midout = midoutChunks.map((chunk) => ({
+                    ...chunk,
+                    midout: true,
+                }));
+                const allChunks = [...completionChunks, ...midout].sort(
+                    (a, b) => a.base_id - b.base_id,
+                );
                 let currentBase = null;
                 let x = -1;
-                const chunks_for_completion_plot = completionChunks.map(
-                    (chunk) => {
-                        if (chunk.base_id !== currentBase) {
-                            currentBase = chunk.base_id;
-                            x = 0;
-                        } else {
-                            x += 1;
-                        }
-                        return { ...chunk, chunk_x: x };
-                    },
-                );
-                return Plot.plot({
+                const chunks_for_completion_plot = allChunks.map((chunk) => {
+                    if (chunk.base_id !== currentBase) {
+                        currentBase = chunk.base_id;
+                        x = 0;
+                    } else {
+                        x += 1;
+                    }
+                    return { ...chunk, chunk_x: x };
+                });
+                const plot = Plot.plot({
                     width: 900,
                     x: { axis: null },
                     y: { label: "Base" },
@@ -532,13 +544,19 @@
                             y: "base_id",
                             x: "chunk_x",
                             fill: (i) =>
-                                i.minimum_cl > 2
-                                    ? "Searched (Double-Checked)"
-                                    : i.minimum_cl > 1
-                                      ? "Searched (Detailed)"
-                                      : i.minimum_cl > 0
-                                        ? "Searched (Nice Only)"
-                                        : "Unsearched",
+                                i.midout
+                                    ? i.minimum_cl > 1
+                                        ? "Searched (Double-Checked)"
+                                        : i.minimum_cl > 0
+                                          ? "Searched (Nice Only)"
+                                          : "Unsearched"
+                                    : i.minimum_cl > 2
+                                      ? "Searched (Double-Checked)"
+                                      : i.minimum_cl > 1
+                                        ? "Searched (Detailed)"
+                                        : i.minimum_cl > 0
+                                          ? "Searched (Nice Only)"
+                                          : "Unsearched",
                             channels: { Size: "range_size", Status: "fill" },
                             tip: {
                                 format: {
@@ -551,11 +569,22 @@
                         }),
                     ],
                 });
+                const midoutBases = [...new Set(midout.map((c) => c.base_id))];
+                if (midoutBases.length === 0) return plot;
+                const caption = document.createElement("p");
+                caption.textContent = `Base${midoutBases.length > 1 ? "s" : ""} ${midoutBases.join(", ")} ${midoutBases.length > 1 ? "are" : "is"} searched middle-out, by slices of the middle digits, not in n order.`;
+                const box = document.createElement("div");
+                box.append(plot, caption);
+                return box;
             }
 
             // ── Search Rate helpers ───────────────────────────────────────────────
-            function buildRateChart(rows, mode) {
-                const modeRows = rows.filter((r) => r.search_mode === mode);
+            // Middle-out credit is shown with nice-only: both are nice-only
+            // searches, and a user's total is one number.
+            function buildRateChart(rows, modes) {
+                const modeRows = rows.filter((r) =>
+                    modes.includes(r.search_mode),
+                );
                 if (modeRows.length === 0) return null;
 
                 const top = topNUsernames(modeRows, 7);
@@ -591,8 +620,10 @@
             }
 
             // ── Leaderboard helpers ───────────────────────────────────────────────
-            function buildLeaderboardChart(rows, mode) {
-                const modeRows = rows.filter((r) => r.search_mode === mode);
+            function buildLeaderboardChart(rows, modes) {
+                const modeRows = rows.filter((r) =>
+                    modes.includes(r.search_mode),
+                );
                 if (modeRows.length === 0) return null;
 
                 const top = topNUsernames(modeRows, 10);
@@ -623,18 +654,27 @@
             // so let the cheap ones paint first instead of queueing behind it.
             await Promise.allSettled([
                 draw("#niceness", data.niceness, buildNicenessChart),
-                draw("#completion", data.completion, buildCompletionChart),
+                // If the middle-out fetch fails, the chart shows the n-range
+                // chunks alone.
+                draw(
+                    "#completion",
+                    Promise.all([
+                        data.completion,
+                        data.midoutCompletion.catch(() => []),
+                    ]),
+                    buildCompletionChart,
+                ),
                 draw("#rate-detailed", data.rate, (rows) =>
-                    buildRateChart(rows, "detailed"),
+                    buildRateChart(rows, ["detailed"]),
                 ),
                 draw("#rate-niceonly", data.rate, (rows) =>
-                    buildRateChart(rows, "niceonly"),
+                    buildRateChart(rows, ["niceonly", "midout"]),
                 ),
                 draw("#leaderboard-detailed", data.leaderboard, (rows) =>
-                    buildLeaderboardChart(rows, "detailed"),
+                    buildLeaderboardChart(rows, ["detailed"]),
                 ),
                 draw("#leaderboard-niceonly", data.leaderboard, (rows) =>
-                    buildLeaderboardChart(rows, "niceonly"),
+                    buildLeaderboardChart(rows, ["niceonly", "midout"]),
                 ),
             ]);
             await draw("#numbers", data.notable, buildNumbersChart);

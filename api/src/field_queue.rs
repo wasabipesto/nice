@@ -991,6 +991,9 @@ mod tests {
             eprintln!("skipping: NICE_TEST_DATABASE_URL is not set");
             return;
         };
+        let _serial = crate::DB_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         refills_are_single_flight_on_the_callers_connection(&url);
         detailed_refills_are_single_flight(&url);

@@ -34,6 +34,17 @@ cubecl-metal = ["cubecl", "cubecl/metal"]
 # build time via `hipconfig`, so it is NOT in the gpu umbrella; opt-in for
 # machines with ROCm installed.
 cubecl-hip = ["cubecl", "cubecl/hip"]
+# Test switch of the client's midout mode (development): lets the mode
+# inject the library's fault bits. Never in a release build.
+midout-fault = ["cubecl"]
+# The middle-out join's benchmarks (`common/examples/midout_*bench.rs`): the
+# library's timing stops, part-field runs and host-made tops, which return
+# results that are not a whole, checked field. In no umbrella feature.
+midout-bench = ["cubecl"]
+# The middle-out join's card-only and long tests (tier (c) in the `midout`
+# module docs): whole fields, CUDA audits, hours of CPU. In no default or
+# umbrella feature set: CI compiles them (`just lint`) but never runs them.
+midout-box-tests = ["cubecl"]
 
 [dependencies]
 # Pinned exactly: CubeCL is pre-1.0 and its host API drifts between
@@ -78,3 +89,11 @@ cc = { version = "1.2", optional = true }
 
 [dev-dependencies]
 test-log = "0.2.19"
+
+[[example]]
+name = "midout_bench"
+required-features = ["cubecl", "midout-bench"]
+
+[[example]]
+name = "midout_wide_bench"
+required-features = ["cubecl", "midout-bench"]

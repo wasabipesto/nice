@@ -57,6 +57,7 @@ use tracing_subscriber::EnvFilter;
 mod benchmark_cache;
 mod field_queue;
 mod helpers;
+mod midout;
 
 use benchmark_cache::BenchmarkCache;
 use field_queue::FieldQueue;
@@ -64,6 +65,10 @@ use helpers::{
     ApiErrorBody, ApiResult, CorsFairing, RequestTimingFairing, bad_request_error, internal_error,
     not_found_error, service_unavailable_error, unprocessable_entity_error,
 };
+
+/// Serializes the tests that truncate the test database's tables.
+#[cfg(test)]
+pub(crate) static DB_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Check out a pooled connection or fail the request with a 503. The pool's
 /// checkout timeout is short (see `get_database_pool`), so under pool
@@ -583,14 +588,14 @@ fn post_estimate(
 #[get("/")]
 fn index() -> rocket_status::Custom<Json<ApiErrorBody>> {
     not_found_error(
-        "The requested resource could not be found. Available resources include /claim/detailed, /claim/niceonly, /claim/validate, and /submit. Visit https://nicenumbers.net for more information.",
+        "The requested resource could not be found. Available resources include /claim/detailed, /claim/niceonly, /claim/midout, /claim/validate, /submit, and /submit/midout. Visit https://nicenumbers.net for more information.",
     )
 }
 
 #[catch(404)]
 fn not_found() -> rocket_status::Custom<Json<ApiErrorBody>> {
     not_found_error(
-        "The requested resource could not be found. Available resources include /claim/detailed, /claim/niceonly, /claim/validate, and /submit. Visit https://nicenumbers.net for more information.",
+        "The requested resource could not be found. Available resources include /claim/detailed, /claim/niceonly, /claim/midout, /claim/validate, /submit, and /submit/midout. Visit https://nicenumbers.net for more information.",
     )
 }
 
@@ -640,8 +645,10 @@ fn rocket() -> _ {
             routes![
                 claim_detailed,
                 claim_niceonly,
+                midout::claim_midout,
                 validate,
                 submit,
+                midout::submit_midout_route,
                 status,
                 ping,
                 post_benchmark,

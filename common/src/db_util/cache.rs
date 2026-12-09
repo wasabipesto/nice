@@ -88,17 +88,34 @@ fn add_totals_window(conn: &mut PgConnection, up_to_id: i64) -> Result<Option<(i
 ///
 /// One full read of `submissions` and `fields`. This is how `--full` picks up
 /// changes that create no submission, such as a disqualification.
+///
+/// The middle-out totals are re-added in the same transaction, up to their
+/// own cursor, which is unchanged (`midout_jobs::readd_midout_totals`). On a
+/// schema without the middle-out tables there are none to re-add.
 pub fn rebuild_search_totals(conn: &mut PgConnection, up_to_id: i64) -> Result<()> {
+    let with_midout = midout_jobs::midout_tables_present(conn)?;
     conn.transaction::<_, anyhow::Error, _>(|conn| {
         // Setting the cursor first takes its lock, so an incremental run waits
         // for the rebuild instead of adding to totals about to be replaced.
         job_state::set_cache_cursor(conn, up_to_id)?;
+        // The same for the middle-out cursor: an incremental run that has
+        // passed its n-range windows would otherwise commit a middle-out
+        // window between the DELETE and the re-add, which would then count
+        // that window a second time.
+        let midout_cursor = if with_midout {
+            Some(midout_jobs::get_midout_cursor(conn)?)
+        } else {
+            None
+        };
         diesel::sql_query("DELETE FROM cache_search_daily_totals").execute(conn)?;
         // Submission ids start at 1.
         diesel::sql_query(ADD_TO_TOTALS)
             .bind::<BigInt, _>(0)
             .bind::<BigInt, _>(up_to_id)
             .execute(conn)?;
+        if let Some(cursor) = midout_cursor {
+            midout_jobs::readd_midout_totals(conn, cursor)?;
+        }
         Ok(())
     })
 }

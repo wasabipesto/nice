@@ -21,7 +21,7 @@ cuda = ["nice_common/cuda", "dep:cudarc"]
 # dlopens its driver at runtime — and that is the contract: a feature that
 # needs an SDK to compile does not belong in the umbrella.
 gpu = ["cuda", "cubecl", "cubecl-cuda"]
-cubecl = ["nice_common/cubecl"]
+cubecl = ["nice_common/cubecl", "dep:signal-hook-registry", "dep:libc"]
 # Must also enable this crate's own cubecl gate: feature cfgs do not
 # propagate upward from nice_common.
 cubecl-cuda = ["cubecl", "nice_common/cubecl-cuda"]
@@ -30,6 +30,9 @@ cubecl-spirv = ["cubecl", "nice_common/cubecl-spirv"]
 cubecl-metal = ["cubecl", "nice_common/cubecl-metal"]
 # CubeCL over ROCm/HIP (AMD, needs ROCm at build and run time; not in `gpu`).
 cubecl-hip = ["cubecl", "nice_common/cubecl-hip"]
+# Test switch of the midout mode (`nice_client midout`): the
+# NICE_MIDOUT_FAULT environment variable injects a fault. Never in a release.
+midout-fault = ["cubecl", "nice_common/midout-fault"]
 
 [dependencies]
 nice_common = { workspace = true }
@@ -48,3 +51,10 @@ indicatif = "0.18"
 # CUDA 12.x driver. Raising this further is safe by the same argument.
 cudarc = { version = "0.19", features = ["cuda-12080"], optional = true }
 tokio = { version = "1.0", features = ["rt-multi-thread", "macros"] }
+
+# The midout mode's stop on SIGTERM/SIGINT: a handler that only sets a flag (tokio's
+# signal driver would be built into every mode's runtime, and needs a socketpair some
+# CI containers refuse); after a stop the process ends by the signal itself (libc).
+[target.'cfg(unix)'.dependencies]
+signal-hook-registry = { version = "1.4", optional = true }
+libc = { version = "0.2", optional = true }

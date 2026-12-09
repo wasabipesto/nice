@@ -2909,10 +2909,12 @@ dependencies = [
  "cudarc",
  "env_logger",
  "indicatif",
+ "libc",
  "log",
  "nice_common",
  "rayon",
  "serde_json",
+ "signal-hook-registry",
  "tokio",
 ]
 
@@ -2949,6 +2951,7 @@ name = "nice_jobs"
 version = "3.4.9-dev"
 dependencies = [
  "clap",
+ "diesel",
  "nice_common",
 ]
 

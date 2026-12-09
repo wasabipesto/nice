@@ -89,6 +89,9 @@ lint:
     cargo clippy -p "*" --all-targets -- -D warnings
     # The GPU/spirv code only exists under these features, so lint it too.
     cargo clippy -p "*" --all-targets --features nice_client/gpu,nice_client/cubecl-spirv -- -D warnings
+    # The middle-out join's card-only and long tests (`midout-box-tests`) are
+    # in no default or umbrella set: compile them, so that they cannot rot.
+    cargo check -p nice_common --tests --features gpu,cubecl-spirv,midout-box-tests
 
 # Build all packages, run all tests, and then run the client
 test:
