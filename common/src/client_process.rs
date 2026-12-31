@@ -192,7 +192,7 @@ pub fn process_range_detailed(range: &FieldSize, base: u32) -> FieldResults {
 
 /// Process a field by aggregating statistics on the niceness of numbers in a range.
 #[must_use]
-#[deprecated = "use process_range_detailed instead"]
+#[deprecated(since = "3.2.12", note = "use process_range_detailed instead")]
 pub fn process_detailed(claim_data: &DataToClient, username: &String) -> DataToServer {
     let results = process_range_detailed(&claim_data.into(), claim_data.base);
 
@@ -537,7 +537,7 @@ fn get_is_nice_natural(num: u128, base: u32) -> bool {
 /// Process a field by looking for completely nice numbers.
 /// Implements several optimizations over the detailed search.
 #[must_use]
-#[deprecated = "use process_range_niceonly instead"]
+#[deprecated(since = "3.2.12", note = "use process_range_niceonly instead")]
 pub fn process_niceonly(claim_data: &DataToClient, username: &String) -> DataToServer {
     let k = 1; // Number of digits for multi-digit LSD filter
     let stride_table = stride_filter::StrideTable::new(claim_data.base, k);
